@@ -57,7 +57,7 @@ test("a spec merged by hand with a commit on top of the reviewed one is adopted 
 
   const ledger = readLedger(shipDir);
   assert.deepEqual(ledger.unreviewed.map((item) => [item.spec, item.pr, item.reviewedOid, item.headOid]), [["01-a", 1, reviewed, fix]]);
-  assert.match(planLines(ledger).join("\n"), new RegExp(`From 01-a:\\n- Pull request #1 was merged by hand at ${short(fix)}, 1 commit\\(s\\) on top of the reviewed commit ${short(reviewed)}; no review of the spec read it: ${short(fix)} \\(hand-\\d+\\.txt\\)\\.`));
+  assert.match(planLines(ledger).join("\n"), new RegExp(`From 01-a:\\n- Pull request #1 was merged by hand at ${short(fix)}, 1 commit\\(s\\) on top of the reviewed commit ${short(reviewed)}; no review of the spec read it: ${short(fix)} \\(\`hand-\\d+\\.txt\`\\)\\.`));
   assert.equal(trainOf(shipDir).route.tipOid, squash);
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -79,6 +79,7 @@ test("a spec merged by hand at a head that does not build on the reviewed one st
     assert.match(stopped.stderr, new RegExp(`01-a's pull request #1 was merged into plan/demo at ${short(head)}, but the commit its review was bound to is ${short(reviewed)}`));
     assert.match(stopped.stderr, /does not build on it/);
     assert.match(stopped.stderr, /holds back every spec after it and the whole-plan check/);
+    assert.match(stopped.stderr, /record 01-a as merged as it is with node .*gates\.mjs" state ".*state\.json" merged/);
   }
   assert.equal(a.state().state, "awaiting-approval");
   assert.equal(trainOf(shipDir).route.tipOid, tip);

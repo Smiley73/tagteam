@@ -721,26 +721,31 @@ function unreviewedAbove(state, headOid, above, config) {
       + `it adds ${above.length} commit(s) nobody reviewed on top of it, and this spec merges straight into ${state.base}, `
       + "where no later check reads them. Only a spec merging into its plan branch is adopted with commits added after its review");
   }
-  return above.map((commit) => ({ oid: commit.oid, files: [...(commit.files ?? [])] }));
+  return above.map((commit) => ({ oid: commit.oid, ...(commit.merges ? { merges: commit.merges } : {}), files: [...(commit.files ?? [])] }));
 }
 
 /**
- * What `headOid` adds on top of `candidateOid` in `repo`: the commits between
- * them, oldest first, each with the files it changed against its first parent;
- * `[]` when they are the same commit; null when the head does not build on the
- * candidate. A head the clone does not hold is fetched from origin first: pull
+ * What `headOid` adds on top of `candidateOid` in `repo`: the commits on the
+ * first-parent line between them, oldest first, each with the files it changed
+ * against its first parent; `[]` when they are the same commit; null when the
+ * head does not build on the candidate. A merge commit on that line — a person
+ * bringing the plan branch into the spec's branch, as GitHub's "Update branch"
+ * does — names what it merged in `merges`, and its `files` are only those it
+ * left different from both of its parents: what the merge itself wrote, such as
+ * a conflict resolved, and not the commits it brought in, which were reviewed
+ * where they came from. A head the clone does not hold is fetched from origin first: pull
  * request `number`'s head ref, which GitHub keeps after the branch is deleted,
  * and failing that `branch`. Throws when git cannot tell — a commit it still
  * does not hold — since "not a descendant" would then be a guess.
  */
 export function commitsAbove(repo, candidateOid, headOid, { number = null, branch = null } = {}) {
   if (candidateOid === headOid) return [];
-  const run = (args) => spawnSync("git", ["-C", path.resolve(repo), ...args], { encoding: "utf8", shell: false, maxBuffer: 64 * 1024 * 1024 });
+  const run = (args, timeout = 0) => spawnSync("git", ["-C", path.resolve(repo), ...args], { encoding: "utf8", shell: false, maxBuffer: 64 * 1024 * 1024, timeout });
   const has = (oid) => run(["cat-file", "-e", `${oid}^{commit}`]).status === 0;
   const sources = [number && `refs/pull/${Number(number)}/head`, branch && `refs/heads/${branch}`].filter(Boolean);
   for (const source of sources) {
     if (has(headOid)) break;
-    run(["fetch", "--quiet", "--no-tags", "origin", source]);
+    run(["fetch", "--quiet", "--no-tags", "origin", source], FETCH_TIMEOUT_MS);
   }
   for (const oid of [candidateOid, headOid]) {
     if (!has(oid)) throw new Error(`${oid} is not in ${repo}, even after fetching ${sources.join(" and ") || "nothing"} from origin`);
@@ -748,14 +753,25 @@ export function commitsAbove(repo, candidateOid, headOid, { number = null, branc
   const ancestor = run(["merge-base", "--is-ancestor", candidateOid, headOid]);
   if (ancestor.status === 1) return null;
   if (ancestor.status !== 0) throw new Error(`git merge-base --is-ancestor failed: ${(ancestor.stderr || "").trim()}`);
-  const listed = run(["rev-list", "--reverse", `${candidateOid}..${headOid}`]);
+  const listed = run(["rev-list", "--reverse", "--first-parent", `${candidateOid}..${headOid}`]);
   if (listed.status !== 0) throw new Error(`git rev-list failed: ${(listed.stderr || "").trim()}`);
-  return listed.stdout.split("\n").filter(Boolean).map((oid) => {
-    const changed = run(["diff", "--name-only", "--no-renames", `${oid}^1`, oid]);
+  const changedFrom = (parent, oid) => {
+    const changed = run(["diff", "--name-only", "--no-renames", parent, oid]);
     if (changed.status !== 0) throw new Error(`git diff of ${oid} failed: ${(changed.stderr || "").trim()}`);
-    return { oid, files: changed.stdout.split("\n").filter(Boolean) };
+    return changed.stdout.split("\n").filter(Boolean);
+  };
+  return listed.stdout.split("\n").filter(Boolean).map((oid) => {
+    const files = changedFrom(`${oid}^1`, oid);
+    const second = run(["rev-parse", "--verify", "--quiet", `${oid}^2`]);
+    if (second.status !== 0) return { oid, files };
+    const fromSecond = new Set(changedFrom(`${oid}^2`, oid));
+    return { oid, merges: second.stdout.trim(), files: files.filter((file) => fromSecond.has(file)) };
   });
 }
+
+// How long a fetch of a merged pull request's head may take before git is
+// stopped and the head is treated as not there.
+const FETCH_TIMEOUT_MS = 120_000;
 
 export function recordGate(state, gate, candidateOid, value) {
   if (!GATES.includes(gate)) throw new Error(`unknown gate: ${gate}`);

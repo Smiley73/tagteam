@@ -1034,6 +1034,17 @@ test("commitsAbove reads what a head adds on top of the reviewed commit from git
   run("checkout", "-q", `${reviewedOid}^`);
   const rewritten = commit("app.js", "rewritten\n");
   assert.equal(commitsAbove(dir, reviewedOid, rewritten), null);
+  // "Update branch": the plan branch merged into the spec's branch. Only the
+  // merge itself is listed, not the reviewed commits it brought in, and of its
+  // files only what it left different from both parents.
+  run("checkout", "-q", "-b", "plan", `${reviewedOid}^`);
+  const elsewhere = commit("other.txt", "another spec\n");
+  run("checkout", "-q", note);
+  run("-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "update", "plan");
+  const merge = run("rev-parse", "HEAD");
+  assert.deepEqual(commitsAbove(dir, reviewedOid, merge), [
+    { oid: fix, files: ["app.js"] }, { oid: note, files: ["notes.md"] }, { oid: merge, merges: elsewhere, files: [] }
+  ]);
   // A head this clone does not hold, and no origin to fetch it from: git cannot tell.
   assert.throws(() => commitsAbove(dir, reviewedOid, D, { number: 53 }), /is not in/);
   fs.rmSync(dir, { recursive: true, force: true });

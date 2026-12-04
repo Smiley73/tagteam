@@ -164,7 +164,9 @@ const short = (oid) => String(oid).slice(0, 12);
  * which commit was reviewed, and each commit no review read, with its files.
  */
 export function unreviewedLine({ pr, reviewedOid, headOid, commits }) {
-  const listed = commits.map((commit) => `${short(commit.oid)} (${commit.files.length > 0 ? commit.files.join(", ") : "no files"})`).join("; ");
+  const what = (commit) => (commit.merges ? `a merge of ${short(commit.merges)}, ` : "")
+    + (commit.files.length > 0 ? commit.files.map((file) => `\`${file}\``).join(", ") : "no files of its own");
+  const listed = commits.map((commit) => `${short(commit.oid)} (${what(commit)})`).join("; ");
   return `- Pull request #${pr} was merged by hand at ${short(headOid)}, ${commits.length} commit(s) on top of the reviewed commit `
     + `${short(reviewedOid)}; no review of the spec read ${commits.length === 1 ? "it" : "them"}: ${listed}.`;
 }
