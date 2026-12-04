@@ -3475,7 +3475,7 @@ async function start(options) {
   // ship that reuses its worktree still commits in it. It runs before anything is
   // created, because nothing here rolls the ship folder or the lock back.
   const worktree = worktreeLocation(ctx);
-  const trial = sandboxTrial(ctx.repo, { config: ctx.config });
+  const trial = sandboxTrial(ctx.repo, { config: ctx.config, home: path.dirname(worktree) });
   if (trial.kind === "git") throw Stop.raw(trial.detail, "a git command failed");
   if (trial.kind !== "passed") throw Stop.beneath(trial.say, trial.detail);
 
@@ -3518,6 +3518,10 @@ async function start(options) {
     fs.mkdirSync(path.dirname(worktree), { recursive: true, mode: 0o700 });
     await withPrimaryGitLock(ctx.repo, () => git(ctx.repo, ["worktree", "add", "--detach", worktree, baseOid]));
   }
+  // Recorded at once, before setup and the route's checks can stop this run: a
+  // train still naming a worktree that was moved would have `end` look for it
+  // there and leave the one made here behind.
+  if (ctx.train && ctx.train.worktree !== worktree) writeJson(ctx.trainPath, { ...ctx.train, worktree });
   // Outside the mutex on purpose: setup runs this repository's own commands and
   // can take minutes, and the mutex is held around a git invocation and nothing
   // longer — every other ship here waits behind whatever holds it.

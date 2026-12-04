@@ -74,8 +74,8 @@ starting when the sandbox does not allow them, and `/tagteam:plan` needs nothing
 from the sandbox.
 
 A ship's worktree sits outside the repository, in a per-user state folder
-(`~/.local/state/tagteam/worktrees` on Linux, `~/Library/Application Support/tagteam/worktrees`
-on macOS, `%LOCALAPPDATA%\tagteam\worktrees` on Windows, or `$XDG_STATE_HOME/tagteam/worktrees`
+(`~/.local/state/tagteam/worktrees` on Linux and macOS, `%LOCALAPPDATA%\tagteam\worktrees`
+on Windows, or `$XDG_STATE_HOME/tagteam/worktrees`
 when that is set), so that build tools searching parent folders for their
 configuration never find the repository's own. The agents read and edit files
 there, outside the session's project folder. Auto mode lets them. In `acceptEdits`

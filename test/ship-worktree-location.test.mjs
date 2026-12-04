@@ -172,7 +172,7 @@ test("the default root is the per-user state folder, keyed by the repository's r
   assert.equal(defaultWorktreeRoot({ env: { XDG_STATE_HOME: "/state" }, platform: "linux", home }), path.join("/state", "tagteam", "worktrees"));
   assert.equal(defaultWorktreeRoot({ env: {}, platform: "linux", home }), path.join(home, ".local", "state", "tagteam", "worktrees"));
   assert.equal(defaultWorktreeRoot({ env: { XDG_STATE_HOME: "relative" }, platform: "linux", home }), path.join(home, ".local", "state", "tagteam", "worktrees"));
-  assert.equal(defaultWorktreeRoot({ env: {}, platform: "darwin", home }), path.join(home, "Library", "Application Support", "tagteam", "worktrees"));
+  assert.equal(defaultWorktreeRoot({ env: {}, platform: "darwin", home }), path.join(home, ".local", "state", "tagteam", "worktrees"), "a macOS default with a space in it breaks unquoted builds");
   assert.equal(defaultWorktreeRoot({ env: { LOCALAPPDATA: "/appdata" }, platform: "win32", home }), path.join("/appdata", "tagteam", "worktrees"));
 
   const a = fs.mkdtempSync(path.join(os.tmpdir(), "tagteam-where-"));
@@ -206,4 +206,24 @@ test("the sandbox trial makes its worktree where a ship would, outside the repos
   const refused = sandboxTrial(repo, { config });
   assert.equal(refused.kind, "location");
   assert.match(refused.say, /inside the repository/);
+});
+
+test("a move out of the repository that setup then stops records the new worktree at once, so end still removes it", () => {
+  const { repo, plan, shipDir, configPath } = stageTsconfig();
+  assert.equal(ship("start", plan).status, 0);
+  const moved = trainOf(shipDir).worktree;
+  assert.equal(ship("end", plan).status, 0);
+  const legacy = legacyWorktreePath(repo, "demo");
+  git(repo, "worktree", "add", "--detach", legacy, "HEAD");
+  fs.writeFileSync(path.join(shipDir, "train.json"), JSON.stringify({ ...trainOf(shipDir), worktree: legacy }, null, 2));
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  config.worktree.setup = ["exit 3"];
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+
+  const stopped = ship("start", plan);
+  assert.notEqual(stopped.status, 0);
+  assert.equal(trainOf(shipDir).worktree, moved, "the train still names the worktree that was taken out");
+  assert.ok(fs.existsSync(moved) && !fs.existsSync(legacy));
+  assert.equal(ship("end", plan).status, 0);
+  assert.ok(!fs.existsSync(moved), "end left the worktree made outside the repository");
 });

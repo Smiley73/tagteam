@@ -121,7 +121,7 @@
         "root": {
           "type": ["string", "null"],
           "minLength": 1,
-          "description": "Optional. The folder ships make their worktrees under, outside the repository, so no build tool searching upward from a worktree finds the repository's own configuration files. An absolute path, or one beginning with ~/. Missing or null is a per-user state folder: $XDG_STATE_HOME/tagteam/worktrees when that is set, otherwise ~/.local/state/tagteam/worktrees, ~/Library/Application Support/tagteam/worktrees on macOS, %LOCALAPPDATA%\\tagteam\\worktrees on Windows. Each repository gets a folder of its own beneath it, and each plan a worktree in that."
+          "description": "Optional. The folder ships make their worktrees under, outside the repository, so no build tool searching upward from a worktree finds the repository's own configuration files. An absolute path, or one beginning with ~/. Missing or null is a per-user state folder: $XDG_STATE_HOME/tagteam/worktrees when that is set, otherwise ~/.local/state/tagteam/worktrees on Linux and macOS, %LOCALAPPDATA%\\tagteam\\worktrees on Windows. Each repository gets a folder of its own beneath it, and each plan a worktree in that."
         }
       }
     },

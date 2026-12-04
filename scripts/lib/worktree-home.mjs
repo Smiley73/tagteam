@@ -12,8 +12,10 @@
 //
 // The default is a per-user state directory: `$XDG_STATE_HOME/tagteam/worktrees`
 // wherever that variable is set, and otherwise `~/.local/state/tagteam/worktrees`
-// on Linux and other Unix systems, `~/Library/Application Support/tagteam/worktrees`
-// on macOS, and `%LOCALAPPDATA%\tagteam\worktrees` on Windows. `worktree.root` in
+// on Linux, macOS and other Unix systems, and `%LOCALAPPDATA%\tagteam\worktrees`
+// on Windows. Not `~/Library/Application Support` on macOS: a space in every
+// worktree path breaks builds that leave a path unquoted, and `~/Library/Caches`
+// may be emptied under a live worktree. `worktree.root` in
 // `.tagteam/config.json` replaces it. Beneath the root, one folder per repository
 // — its name and a digest of its real path, so two clones never share one — and
 // beneath that one worktree per plan slug.
@@ -28,7 +30,6 @@ import path from "node:path";
 /** The root every repository's worktrees sit under when the configuration names none. */
 export function defaultWorktreeRoot({ env = process.env, platform = process.platform, home = os.homedir() } = {}) {
   if (env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME)) return path.join(env.XDG_STATE_HOME, "tagteam", "worktrees");
-  if (platform === "darwin") return path.join(home, "Library", "Application Support", "tagteam", "worktrees");
   if (platform === "win32") return path.join(env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "tagteam", "worktrees");
   return path.join(home, ".local", "state", "tagteam", "worktrees");
 }
@@ -92,6 +93,11 @@ export function worktreePathFor(repo, slug, config, options = {}) {
   if (problem) throw new Error(problem);
   return path.join(dir, slug);
 }
+
+/** Whether `config` leaves the root at the default rather than naming one. */
+export const isDefaultRoot = (config, options = {}) => {
+  try { return configuredRoot(config, options) === null; } catch { return false; }
+};
 
 /** Where an earlier version put the worktree for plan `slug`, inside the repository. */
 export const legacyWorktreePath = (repo, slug) => path.join(repo, ".tagteam", "worktrees", slug);
