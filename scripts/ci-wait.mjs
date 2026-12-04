@@ -2,7 +2,7 @@
 // Waits for GitHub checks on one pull request and reports one classified line.
 //
 // Polling inside a script rather than from the orchestrator is deliberate: each
-// `gh pr checks` call returns a JSON blob, and thirty of them in a transcript is
+// read of the checks returns a JSON blob, and thirty of them in a transcript is
 // thirty blobs of context spent to learn one word. Here they cost one line.
 //
 // Two classification rules are easy to get wrong by eye and are therefore in
@@ -13,8 +13,12 @@
 // result also carries `stillRunning: true`, which a spec's wait reads as "keep
 // waiting" rather than as a result.
 //
+// The checks are read over REST (lib/github.mjs) — the pull request's head, its
+// check runs and its commit statuses — in the rows `gh`'s own checks command
+// printed, since that command goes through GraphQL and a cloud session blocks it.
+//
 // `--rerun-at` is the moment failed checks were asked to run again. Right after
-// that request `gh pr checks` can still list the failed row the rerun replaces,
+// that request GitHub can still list the failed row the rerun replaces,
 // so until the wait ends a failed row completed before that moment counts as
 // still running rather than as the rerun's result.
 //
@@ -31,7 +35,7 @@
 // still running, whatever run it belongs to.
 //
 // The third non-result is not-started, and only the start wait gives it. Right
-// after a push `gh pr checks` has no rows yet, and on its own that classifies as
+// after a push GitHub has no rows yet, and on its own that classifies as
 // "no checks were registered" on the first read. With `--start-wait-sec` above
 // 0 the poller keeps polling an empty answer until a row appears or the start
 // limit passes; a row hands over to the loop above unchanged, with the
@@ -48,10 +52,10 @@
 // rather than "no checks were registered".
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { classifyChecks, isFailed, isRunning, runOf } from "./lib/ci-state.mjs";
 import { isMain } from "./lib/is-main.mjs";
+import { github } from "./lib/github.mjs";
 
 const POLL_MS = 20_000;
 // The least a read is given, however little time is left: the fixed slack a
@@ -89,24 +93,15 @@ function parseArgs(argv) {
   return options;
 }
 
-// The rows `gh` reported, or null when the read was killed at `timeoutMs` and so
-// answered nothing.
-function readChecks(repo, pr, { timeoutMs } = {}) {
-  const result = spawnSync("gh", ["pr", "checks", String(pr), "--json", "name,state,bucket,link,completedAt"], {
-    cwd: repo,
-    encoding: "utf8",
-    shell: false,
-    ...(timeoutMs ? { timeout: Math.ceil(timeoutMs), killSignal: "SIGKILL" } : {})
-  });
-  if (result.error?.code === "ETIMEDOUT") return null;
-  // `gh pr checks` exits non-zero when checks are failing or absent, so the exit
-  // code is not the signal — the rows are. Only unparseable output is an error.
-  try {
-    return JSON.parse(result.stdout || "[]");
-  } catch {
-    if (/no checks/i.test(result.stderr ?? "")) return [];
-    throw new Error(`could not read checks for PR #${pr}: ${(result.stderr || result.stdout || "").trim()}`);
-  }
+// The rows GitHub reported, or null when the read ran out of `timeoutMs` and so
+// answered nothing. A read GitHub refused answers nothing either: before any row
+// it counts as no rows, as a failing checks command with nothing on stdout did,
+// and after one the last rows stand. Only an answer that is not a document at
+// all is an error.
+export function readChecks(repo, pr, { timeoutMs, client = github(repo) } = {}) {
+  const read = client.checks(pr, { timeoutMs });
+  if (read.unparseable) throw new Error(`could not read checks for PR #${pr}: ${read.error}`);
+  return read.rows ?? null;
 }
 
 // The rows as the wait judges them: a failed row that completed before

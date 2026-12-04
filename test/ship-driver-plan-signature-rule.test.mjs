@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { git, ship, onOrigin, trainOf, ghCalls, reviewWholePlan, signWith, isSigned, isolatedGit } from "./ship-stage.mjs";
+import { git, ship, onOrigin, trainOf, reviewWholePlan, signWith, isSigned, isolatedGit, restCalls, isOtherRead, ghMergeByHand } from "./ship-stage.mjs";
 import { stageVersioned, walkToDialog, linesAt } from "./ship-plan-version-shared.mjs";
 import { planPullOf } from "./ship-plan-landing-shared.mjs";
 
@@ -80,7 +80,7 @@ test("a read of the base's rules that fails at plan-land, with git here not sign
     fs.writeFileSync(env.GH_STUB_API, JSON.stringify(answers));
     const landed = ship("plan-land", staged.plan, [], env);
     assert.equal(landed.status, 0, landed.stderr);
-    const read = ghCalls(env).filter((argv) => argv[0] === "api").map((argv) => argv[1]);
+    const read = restCalls(env).filter(isOtherRead).map((call) => call.target);
     assert.ok(read.includes("repos/{owner}/{repo}/rules/branches/main"), "plan-land did not read the base's rules");
     fs.rmSync(staged.dir, { recursive: true, force: true });
     const dirs = [staged.dir, fs.realpathSync.native(path.dirname(staged.dir)) + path.sep + path.basename(staged.dir)];
@@ -102,8 +102,7 @@ test("a merged plan, and a person's Stop, still answer with git here not signing
 
   // Merged on GitHub by a person, with the ship told afterwards.
   const pull = planPullOf(env);
-  const merged = spawnSync(process.execPath, [path.join(dir, "gh-stub.mjs"), "pr", "merge", String(pull.number), "--merge",
-    "--match-head-commit", onOrigin(origin, "plan/demo")], { encoding: "utf8", env: { ...process.env, ...env } });
+  const merged = ghMergeByHand(env, pull.number, { method: "merge", sha: onOrigin(origin, "plan/demo") });
   assert.equal(merged.status, 0, merged.stderr);
   const found = ship("plan-land", plan, [], env);
   assert.equal(found.status, 0, found.stderr);

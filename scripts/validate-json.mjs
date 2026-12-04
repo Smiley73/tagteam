@@ -503,7 +503,7 @@ export function semanticErrors(schemaName, value, { repo } = {}) {
   }
 
   // These two are interpolated into shell command lines the orchestrator builds
-  // — `origin/<base>`, `gh pr create --base <base>`, `<branchPrefix><slug>/<id>`
+  // — `origin/<base>`, the pull request's base, `<branchPrefix><slug>/<id>`
   // — so they are held to git-check-ref-format rules rather than merely checked
   // for traversal. A value like `main; rm -rf /` is a valid JSON string and
   // would otherwise validate.

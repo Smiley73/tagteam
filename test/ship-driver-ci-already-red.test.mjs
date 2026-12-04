@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { ship, write, driveToPublishable, stagePlan, ghCalls, pullsOf, A_CHANGE } from "./ship-stage.mjs";
+import { ship, write, driveToPublishable, stagePlan, pullsOf, A_CHANGE, restCalls } from "./ship-stage.mjs";
 import { readLedger } from "../scripts/lib/ledger.mjs";
 
 const BODY = "## Summary\nSubtracts.\n\n## What you can now do\nSubtract two numbers.\n\n## Risk\n\nNothing known.\n";
@@ -41,7 +41,8 @@ function stageWith({ planBranch = true, ciWaitSec = 30 } = {}) {
 const answering = (staged, answers) => fs.writeFileSync(staged.env.GH_STUB_API, JSON.stringify(answers));
 const publish = (staged, rows) => ship("publish", staged.plan, ["--spec", "01-a", "--title", "Ship 01-a", "--body", staged.body],
   { ...staged.env, GH_STUB_CHECKS: STALE(...rows), GH_STUB_CHECKS_AFTER_RERUN: LATER(...rows) });
-const reads = (env) => ghCalls(env).filter((argv) => argv[0] === "api" && /check-runs|actions\/jobs/.test(argv[1]));
+// The reads that compare a failed check with the start commit's: its job, and the start commit's runs of it.
+const reads = (env) => restCalls(env).filter((call) => call.method === "GET" && (/actions\/jobs/.test(call.endpoint) || call.query.has("check_name")));
 
 // A spec published with `rows` red after the rerun, `docs` answering the reads, built from the start commit's oid.
 function published(staged, rows, docs) {

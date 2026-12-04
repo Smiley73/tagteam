@@ -35,7 +35,7 @@ test("a failing GitHub command at publish is led by the step, what failed and th
   const { lead, raw } = leadAndRaw(published);
   assert.match(lead, /^The publish step for 01-a stopped because a GitHub command failed\. /);
   assert.match(lead, /run the same command again, or stop the train with `ship\.mjs end`\.$/);
-  assert.match(raw, /^gh pr \w+: gh: HTTP 502 from the stub$/m, "the raw error is kept under the lead");
+  assert.match(raw, /^creating the pull request: gh: HTTP 502 from the stub$/m, "the raw error is kept under the lead");
   assert.ok(opensPlainly(published.stderr));
 });
 

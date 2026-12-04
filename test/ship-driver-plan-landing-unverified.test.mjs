@@ -15,7 +15,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { git, ship, write, onOrigin, ghCalls, trainOf, signWith, isolatedGit, answerBodyWriter } from "./ship-stage.mjs";
+import { git, ship, write, onOrigin, ghCalls, trainOf, signWith, isolatedGit, answerBodyWriter, restCalls, isMergeCall, isOtherRead } from "./ship-stage.mjs";
 import { landingRecordOf, planPullOf, PLAN_BODY, stageClean, toDialog } from "./ship-plan-landing-shared.mjs";
 
 const RULES = "repos/{owner}/{repo}/rules/branches/main";
@@ -50,10 +50,10 @@ function answer(staged, { rule = true, rules = [], verified = {}, repository = {
   fs.writeFileSync(staged.env.GH_STUB_API, JSON.stringify(answers));
 }
 
-const apiReads = (env) => ghCalls(env).filter((argv) => argv[0] === "api").map((argv) => argv[1]);
-// Every `gh pr merge` of the plan's own pull request: the specs' squashes into
-// the plan branch are in the same log.
-const prMerges = (env) => ghCalls(env).filter((argv) => argv[0] === "pr" && argv[1] === "merge" && argv[2] === String(planPullOf(env)?.number));
+const apiReads = (env) => restCalls(env).filter(isOtherRead).map((call) => call.target);
+// Every merge of the plan's own pull request: the specs' squashes into the plan
+// branch are in the same log.
+const prMerges = (env) => restCalls(env).filter((call) => planPullOf(env) && isMergeCall(call, planPullOf(env).number));
 const freshLog = (env) => fs.writeFileSync(env.GH_STUB_LOG, "");
 const said = (result) => (result.json?.say ?? []).join("\n");
 
@@ -97,11 +97,10 @@ test("one unverified commit: the question names it alone, withholds Merge, recor
   assert.equal(squashed.status, 0, squashed.stderr);
   assert.ok(!apiReads(env).some((endpoint) => endpoint.startsWith("repos/{owner}/{repo}/commits/")), "the same tip's commits were read again");
   assert.match(said(squashed), /Squash confirmed by p@example\.com for plan\/demo at .*, to land as one squash commit/);
-  const [argv, ...more] = prMerges(env);
+  const [call, ...more] = prMerges(env);
   assert.equal(more.length, 0);
-  assert.ok(argv.includes("--squash"), `the plan was not merged with --squash: ${argv.join(" ")}`);
-  assert.ok(!argv.includes("--merge"), `a squash was asked for with --merge: ${argv.join(" ")}`);
-  assert.equal(argv[argv.indexOf("--match-head-commit") + 1], tip, "the squash is not pinned to the checked tip");
+  assert.equal(call.fields.merge_method, "squash", "the plan was not merged as a squash");
+  assert.equal(call.fields.sha, tip, "the squash is not pinned to the checked tip");
   const head = onOrigin(origin, "main");
   assert.deepEqual(git(origin, "rev-parse", `${head}^@`).split("\n"), [main], "the plan did not land as one squash commit");
   assert.equal(planPullOf(env).method, "squash");

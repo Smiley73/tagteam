@@ -15,9 +15,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { root, git, ship, write, outputOf, arriveAll, findings, major, resultOf, onOrigin, ghCalls,
+import { root, git, ship, write, outputOf, arriveAll, findings, major, resultOf, onOrigin,
   pullsOf, trainOf, B_CHANGE, MAIN_ADD, BOTH_ADD, UNRELATED, commitToMain, recordOf, conflictedLine,
-  resolvedReport, unitDirIn, checkRoundIn, reviewWholePlan, shipUnit, bodyWriterOf, bodyFileOf, factsFileOf, answerBodyWriter } from "./ship-stage.mjs";
+  resolvedReport, unitDirIn, checkRoundIn, reviewWholePlan, shipUnit, bodyWriterOf, bodyFileOf, factsFileOf, answerBodyWriter, restCalls, isMergeCall, ghMergeByHand } from "./ship-stage.mjs";
 import { landingRecordOf, planPullOf, PLAN_BODY, stageClean, toDialog, shipCommitOnPlan, RED_CHECK,
   GREEN_CHECK } from "./ship-plan-landing-shared.mjs";
 
@@ -73,7 +73,7 @@ test("autoMerge: true never merges the plan: a clean tip gets the dialog and not
   assert.match(refused.stderr, /no person has confirmed merging plan\/demo/);
   assert.match(refused.stderr, /nothing was merged/);
   assert.equal(onOrigin(origin, "main"), main);
-  assert.ok(!ghCalls(env).some((argv) => argv[0] === "pr" && argv[1] === "merge" && argv[2] === String(pull.number)), "gh pr merge ran for the plan");
+  assert.ok(!restCalls(env).some((call) => isMergeCall(call, pull.number)), "the plan's pull request was merged");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -96,7 +96,8 @@ test("Merge lands one merge commit on the base whose second parent is the checke
     assert.equal(spawnSync("git", ["-C", origin, "merge-base", "--is-ancestor", squash.mergeCommit, head]).status, 0, `${id}'s squash is not on main`);
   }
   assert.equal(planPullOf(env).method, "merge", "the plan's pull request was not merged with a merge commit");
-  assert.ok(ghCalls(env).some((argv) => argv[1] === "merge" && argv.includes("--match-head-commit") && argv.includes(tip) && argv.includes("--delete-branch=false")));
+  assert.ok(restCalls(env).some((call) => isMergeCall(call) && call.fields.sha === tip && call.fields.merge_method === "merge"));
+  assert.ok(!restCalls(env).some((call) => call.method === "DELETE"), "the merge deleted a branch");
   assert.equal(onOrigin(origin, "plan/demo"), null, "the plan branch is still on origin");
   const record = landingRecordOf(shipDir);
   assert.deepEqual([record.merged.by, record.merged.head, record.confirmation.tip, record.branchDeleted], ["ship", tip, tip, true]);
@@ -434,7 +435,7 @@ test("re-entry: after Leave open the same dialog comes back without verify runni
 
   // A person merges the plan's pull request on GitHub.
   const pull = planPullOf(env);
-  const byHand = spawnSync("gh", ["pr", "merge", String(pull.number), "--merge"], { encoding: "utf8", env: { ...process.env, ...env } });
+  const byHand = ghMergeByHand(env, pull.number, { method: "merge" });
   assert.equal(byHand.status, 0, byHand.stderr);
   const found = ship("plan-land", plan, [], env);
   assert.equal(found.status, 0, found.stderr);

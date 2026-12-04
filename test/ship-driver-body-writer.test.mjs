@@ -12,8 +12,8 @@ import { spawnSync } from "node:child_process";
 import { NOT_IN_YET } from "../scripts/ship.mjs";
 import { resolveRoles } from "../scripts/gates.mjs";
 import { classifyAgent } from "../scripts/usage.mjs";
-import { root, ship, write, outputOf, arriveAll, findings, stagePlan, driveToPublishable, pullsOf, ghCalls, sessionsFor, A_CHANGE,
-  bodyWriterOf, bodyFileOf, titleFileOf, factsFileOf, answerBodyWriter, arrive, trainOf } from "./ship-stage.mjs";
+import { root, ship, write, outputOf, arriveAll, findings, stagePlan, driveToPublishable, pullsOf, sessionsFor, A_CHANGE,
+  bodyWriterOf, bodyFileOf, titleFileOf, factsFileOf, answerBodyWriter, arrive, trainOf, restCalls, isCreateCall } from "./ship-stage.mjs";
 import { PLAN_BODY, planPullOf, stageClean } from "./ship-plan-landing-shared.mjs";
 
 const BODY = "## Summary\nAdds subtraction.\n\n## What you can now do\nSubtract two numbers.\n\n## Risk\nNothing known.\n";
@@ -29,7 +29,7 @@ function publishable(env = {}) {
 
 const setOf = (shipDir, id) => JSON.parse(fs.readFileSync(path.join(shipDir, "01-a", "sets", id, `${id}.json`), "utf8"));
 const factsOf = (writer) => JSON.parse(fs.readFileSync(factsFileOf(writer), "utf8"));
-const prCreates = (env) => ghCalls(env).filter((call) => call[0] === "pr" && call[1] === "create");
+const prCreates = (env) => restCalls(env).filter(isCreateCall);
 
 test("a bare publish sends one implementer for the body, waits for it, then opens the pull request with its title and body; the next one sends another", () => {
   const { staged, at, publish } = publishable();

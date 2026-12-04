@@ -6,10 +6,10 @@
 // called directly, with records a caller could have left. And the lock: two
 // plans increasing from one version write identical lines, git merges the
 // second onto the first cleanly, and both would land one number. The lock held
-// from the fetch through `gh pr merge` is what stops it, and a test that only
+// from the fetch through the merge request is what stops it, and a test that only
 // calls `merge.mjs` with the base already moved passes on a lock held around
 // the fetch alone — so the two merges here run at once, with the first held
-// inside `gh pr merge` until the second is waiting.
+// inside the merge request until the second is waiting.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -33,8 +33,9 @@ const write = (file, value) => {
 };
 const version = (value) => `{\n  "version": "${value}"\n}\n`;
 
-// A `gh` that answers `pr view` from a record of pull requests and origin's own
-// refs, and `pr merge --merge` with a real merge commit on origin. With
+// A `gh` that answers `gh api` reads of a pull request from a record of pull
+// requests and origin's own refs, and its merge with a real merge commit on
+// origin. With
 // GH_STUB_HOLD set, the first merge writes `<hold>.started` and waits for
 // `<hold>.release` before it merges.
 const GH = `#!/usr/bin/env node
@@ -46,11 +47,14 @@ const git = (...args) => execFileSync("git", ["-C", origin, ...args], { encoding
 const argv = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_STUB_LOG, JSON.stringify(argv) + "\\n");
 const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-const pull = state.pulls.find((entry) => String(entry.number) === String(argv[2]));
-if (!pull) { process.stderr.write("no such pull request\\n"); process.exit(1); }
-if (argv[0] === "pr" && argv[1] === "view") {
-  process.stdout.write(JSON.stringify({ baseRefName: pull.base, headRefOid: git("rev-parse", "refs/heads/" + pull.branch), state: pull.state }) + "\\n");
-} else if (argv[0] === "pr" && argv[1] === "merge") {
+const [, number, merging] = /^repos\\/tagteam-test\\/stub\\/pulls\\/(\\d+)(\\/merge)?$/.exec(argv[3] ?? "") ?? [];
+const field = (name) => argv.find((arg, at) => argv[at - 1] === "-f" && arg.startsWith(name + "="))?.slice(name.length + 1);
+const pull = state.pulls.find((entry) => String(entry.number) === String(number));
+if (argv[0] !== "api" || !pull) { process.stderr.write("no such pull request\\n"); process.exit(1); }
+if (argv[2] === "GET" && !merging) {
+  process.stdout.write(JSON.stringify({ number: pull.number, base: { ref: pull.base }, head: { sha: git("rev-parse", "refs/heads/" + pull.branch) },
+    state: pull.state === "OPEN" ? "open" : "closed", merged_at: pull.state === "MERGED" ? "2026-01-01T00:00:00Z" : null }) + "\\n");
+} else if (argv[2] === "PUT" && merging) {
   const hold = process.env.GH_STUB_HOLD;
   if (hold && !fs.existsSync(hold + ".started")) {
     fs.writeFileSync(hold + ".started", "");
@@ -58,8 +62,7 @@ if (argv[0] === "pr" && argv[1] === "view") {
     while (!fs.existsSync(hold + ".release")) Atomics.wait(sleep, 0, 0, 50);
   }
   const head = git("rev-parse", "refs/heads/" + pull.branch);
-  const at = argv.indexOf("--match-head-commit");
-  if (at > -1 && argv[at + 1] !== head) { process.stderr.write("head moved\\n"); process.exit(1); }
+  if (field("sha") && field("sha") !== head) { process.stderr.write("head moved\\n"); process.exit(1); }
   const base = git("rev-parse", "refs/heads/" + pull.base);
   const tree = git("merge-tree", "--write-tree", base, head);
   const merged = execFileSync("git", ["-C", origin, "commit-tree", tree, "-p", base, "-p", head, "-m", "Merge " + pull.branch], {
@@ -127,7 +130,7 @@ function stage(plans = ["p1"]) {
   write(path.join(dir, "pulls.json"), { pulls });
   const env = {
     ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-    GH_STUB_ORIGIN: origin, GH_STUB_STATE: path.join(dir, "pulls.json"), GH_STUB_LOG: path.join(dir, "gh.jsonl")
+    GH_STUB_ORIGIN: origin, GH_STUB_STATE: path.join(dir, "pulls.json"), GH_STUB_LOG: path.join(dir, "gh.jsonl"), GH_REPO: "tagteam-test/stub"
   };
   const argsFor = (slug) => [MERGE, "--plan-ship", ships[slug].shipDir, "--repo", repo, "--config", configPath];
   const run = (slug, extra = {}) => spawnSync(process.execPath, argsFor(slug), { encoding: "utf8", env: { ...env, ...extra } });
@@ -149,7 +152,7 @@ function stage(plans = ["p1"]) {
   };
   const main = () => git(origin, "rev-parse", "refs/heads/main");
   const merges = () => (fs.existsSync(env.GH_STUB_LOG) ? fs.readFileSync(env.GH_STUB_LOG, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [])
-    .filter((argv) => argv[1] === "merge");
+    .filter((argv) => argv[2] === "PUT" && /\/merge$/.test(argv[3]));
   // Someone else's commit on main, from a clone of their own.
   const pushToMain = (files) => {
     const clone = path.join(dir, `other-${Math.random().toString(16).slice(2)}`);
@@ -170,9 +173,9 @@ test("the lock covers the window: two plans with the same increase, both confirm
   let second = null;
   let mergedWhileHeld;
   try {
-    // The first is inside `gh pr merge`, which has not merged yet.
+    // The first is inside the merge request, which has not merged yet.
     for (let waited = 0; !fs.existsSync(`${hold}.started`); waited += 50) {
-      assert.ok(waited < 30_000, "the first merge never reached gh pr merge");
+      assert.ok(waited < 30_000, "the first merge never reached the merge request");
       await delay(50);
     }
     assert.equal(staged.main(), staged.base);
@@ -187,7 +190,7 @@ test("the lock covers the window: two plans with the same increase, both confirm
     fs.writeFileSync(`${hold}.release`, "");
   }
   const [one, two] = await Promise.all([first.done, second.done]);
-  assert.equal(mergedWhileHeld, 1, "the second plan reached gh pr merge while the first was merging");
+  assert.equal(mergedWhileHeld, 1, "the second plan reached the merge request while the first was merging");
   assert.equal(one.status, 0, one.stderr);
   const landed = staged.main();
   assert.deepEqual(git(staged.origin, "rev-parse", `${landed}^@`).split("\n"), [staged.base, staged.ships.p1.tip]);
@@ -226,8 +229,8 @@ test("a base that moved without touching the version lines is the retry's refusa
   const merged = staged.run("p1");
   assert.equal(merged.status, 0, merged.stderr);
   assert.equal(JSON.parse(merged.stdout).merged, true);
-  assert.ok(staged.merges()[0].includes("--merge"), "the plan was not merged with a merge commit");
-  assert.ok(!staged.merges()[0].includes("--squash"));
+  assert.ok(staged.merges()[0].includes("merge_method=merge"), "the plan was not merged with a merge commit");
+  assert.ok(!staged.merges()[0].includes("merge_method=squash"));
   assert.deepEqual(git(staged.origin, "rev-parse", `${staged.main()}^@`).split("\n"), [base, staged.ships.p1.tip]);
   fs.rmSync(staged.dir, { recursive: true, force: true });
 });
@@ -255,7 +258,7 @@ test("merge.mjs refuses the plan without a Merge for its tip, over a check that 
     assert.notEqual(refused.status, 0, `${name}: merged`);
     assert.match(refused.stderr, expected, name);
     assert.match(refused.stderr, /nothing was merged/, name);
-    assert.equal(staged.merges().length, 0, `${name}: gh pr merge ran`);
+    assert.equal(staged.merges().length, 0, `${name}: the merge request ran`);
     assert.equal(staged.main(), staged.base, name);
     fs.rmSync(staged.dir, { recursive: true, force: true });
   }
@@ -272,10 +275,11 @@ test("--dry-run builds --squash from a confirmation whose method is squash, --me
     staged.setRecord("p1", (record) => ({ ...record, confirmation: change(record.confirmation) }));
     const dry = spawnSync(process.execPath, [MERGE, "--plan-ship", staged.ships.p1.shipDir, "--repo", staged.repo, "--config", staged.configPath, "--dry-run"],
       { encoding: "utf8", env: { ...process.env, PATH: `${path.join(staged.dir, "bin")}${path.delimiter}${process.env.PATH}`,
-        GH_STUB_ORIGIN: staged.origin, GH_STUB_STATE: path.join(staged.dir, "pulls.json"), GH_STUB_LOG: path.join(staged.dir, "gh.jsonl") } });
+        GH_STUB_ORIGIN: staged.origin, GH_STUB_STATE: path.join(staged.dir, "pulls.json"), GH_STUB_LOG: path.join(staged.dir, "gh.jsonl"),
+        GH_REPO: "tagteam-test/stub" } });
     assert.equal(dry.status, 0, `${what}: ${dry.stderr}`);
-    const { argv, method } = JSON.parse(dry.stdout);
-    assert.deepEqual(argv, ["pr", "merge", "1", flag, "--match-head-commit", staged.ships.p1.tip, "--delete-branch=false"], what);
+    const { request, method } = JSON.parse(dry.stdout);
+    assert.deepEqual(request, { endpoint: "repos/{owner}/{repo}/pulls/1/merge", fields: { merge_method: flag.slice(2), sha: staged.ships.p1.tip } }, what);
     assert.equal(method, flag.slice(2), what);
     assert.equal(staged.merges().length, 0, `${what}: a dry run merged`);
     assert.equal(staged.main(), staged.base, what);
@@ -322,7 +326,7 @@ test("a landing check that passed against the base as it now stands, but for an 
   assert.equal(refused.status, 5, refused.stderr);
   assert.match(refused.stderr, /no landing check of this tip cleared it/);
   assert.match(refused.stderr, /nothing was merged/);
-  assert.equal(staged.merges().length, 0, "gh pr merge ran for a landing check of another tip");
+  assert.equal(staged.merges().length, 0, "the merge request ran for a landing check of another tip");
   assert.equal(staged.main(), base);
   fs.rmSync(staged.dir, { recursive: true, force: true });
 });

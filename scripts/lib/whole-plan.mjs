@@ -313,7 +313,8 @@ export function unitDocument({ id, slug, branch, tip, check, recordPath, finding
     ...(failedChecks
       ? [`- A check on the plan's pull request #${failedChecks.pr} failed at ${short(tip)}: `
         + `${failedChecks.names.length > 0 ? failedChecks.names.join(", ") : "its name was not reported"}. Read its log with gh `
-        + `(for example \`gh pr checks ${failedChecks.pr}\` and \`gh run view --log-failed\`) before changing anything; `
+        + `before changing anything (\`gh api repos/{owner}/{repo}/commits/${tip}/check-runs\` lists the checks and their job ids, `
+        + `and \`gh api repos/{owner}/{repo}/actions/jobs/<job id>/logs\` prints a job's log); `
         + `what was recorded is ${failedChecks.result}.`]
       : []),
     ...findings.map((finding) => `- ${finding.severity}, ${where(finding)}: ${flat(finding.title)} — ${flat(finding.detail)}`),

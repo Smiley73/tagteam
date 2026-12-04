@@ -9,10 +9,10 @@
 // compaction.
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { RoundBudgetExhausted, allocateRound, listRounds } from "./lib/rounds.mjs";
 import { REPO_LENS_DIR, lensBrief } from "./lib/lenses.mjs";
 import { isMain } from "./lib/is-main.mjs";
+import { failureOf, github } from "./lib/github.mjs";
 import { carrying, mergesWithOpenFindings, onPlanBranch } from "./lib/carry.mjs";
 import { judgedStatus } from "./lib/ci-state.mjs";
 import { FAILS_WITHOUT_CHANGE } from "./lib/verify-base.mjs";
@@ -971,13 +971,11 @@ function readLimits(file) {
 // Exported for the ship driver, which reads the same facts to follow a merge
 // into a plan branch before it adopts it.
 export function readMergedPr(repo, number) {
-  const view = spawnSync("gh", ["pr", "view", String(number), "--json", "state,mergedAt,mergeCommit,headRefOid,baseRefName"], {
-    cwd: path.resolve(repo), encoding: "utf8", shell: false
-  });
+  const view = github(path.resolve(repo)).viewPr(number);
   if (view.status !== 0) {
-    throw new Error(`could not read pull request #${number}: ${(view.stderr || view.stdout || "").trim()}`);
+    throw new Error(`could not read pull request #${number}: ${failureOf(view)}`);
   }
-  const pr = JSON.parse(view.stdout);
+  const pr = view.pr;
   return {
     merged: pr.state === "MERGED",
     headOid: pr.headRefOid,

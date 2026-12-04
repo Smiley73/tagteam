@@ -14,8 +14,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { git, ship, onOrigin, ghCalls, trainOf, A_CHANGE, B_CHANGE, UNRELATED, commitToMain,
-  unitDirIn, reviewWholePlan, mergeBaseIn, stagePlan, shipThrough, shareBuilds } from "./ship-stage.mjs";
+import { git, ship, onOrigin, trainOf, A_CHANGE, B_CHANGE, UNRELATED, commitToMain,
+  unitDirIn, reviewWholePlan, mergeBaseIn, stagePlan, shipThrough, shareBuilds, restCalls, isChecksCall } from "./ship-stage.mjs";
 import { landingRecordOf, planPullOf, stageClean, toDialog, shipCommitOnPlan, RED_CHECK,
   GREEN_CHECK } from "./ship-plan-landing-shared.mjs";
 
@@ -160,9 +160,9 @@ test("a base that moves between the check and the merge, with the version lines 
 // --- the start wait: checks on the plan's pull request that take a while to appear ---
 
 const PR_WORKFLOW = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
-const checksAsked = (env) => ghCalls(env).filter((argv) => argv[0] === "pr" && argv[1] === "checks").length;
+const checksAsked = (env) => restCalls(env).filter(isChecksCall).length;
 // The landing waits `ciWaitSec` for checks, with `ciStartWaitSec` as given. The
-// specs before it waited for none, so every `gh pr checks` call is the landing's.
+// specs before it waited for none, so every read of the checks is the landing's.
 const startWait = ({ configPath }, ciStartWaitSec, ciWaitSec = 30) => {
   const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
   fs.writeFileSync(configPath, JSON.stringify({ ...config, ciWaitSec, ciStartWaitSec }, null, 2));
@@ -275,7 +275,7 @@ test("no start wait for the plan's pull request without a workflow at its tip, w
     const dialog = toDialog(staged);
     // The call count, and not only the status: a hidden wait would still end
     // in not-run.
-    assert.equal(checksAsked(env), asked, `${name}: gh pr checks was asked ${checksAsked(env)} times`);
+    assert.equal(checksAsked(env), asked, `${name}: the checks were asked ${checksAsked(env)} times`);
     assert.doesNotMatch(dialog.json.say.join("\n"), /for checks to start/, `${name}: a start wait was announced`);
     const record = landingRecordOf(shipDir);
     assert.deepEqual([record.ci.status, record.ci.reason], ci, `${name}: not today's result`);

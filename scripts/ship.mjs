@@ -34,6 +34,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isMain } from "./lib/is-main.mjs";
+import { failureOf, github } from "./lib/github.mjs";
 import { claimSpec, leadsOwnGroup, relaunchAsLeader } from "./lib/run-claim.mjs";
 import { checksumOf } from "./lib/step-helper.mjs";
 import {
@@ -169,9 +170,13 @@ function git(cwd, args, { allowFailure = false } = {}) {
   return result;
 }
 
-function gh(cwd, args, { allowFailure = false } = {}) {
-  const result = spawnSync("gh", args, { cwd, encoding: "utf8", shell: false });
-  if (result.status !== 0 && !allowFailure) throw Stop.raw(`gh ${args.slice(0, 2).join(" ")}: ${(result.stderr || result.stdout || "").trim()}`, "a GitHub command failed");
+// Every GitHub call goes through lib/github.mjs, over REST: GraphQL, which gh's
+// pull request commands use, is blocked in a cloud session. `must` is the stop a
+// call that may not fail makes, named for what it asked.
+const hub = (ctx) => github(ctx.repo);
+const firstLine = (result, fallback) => (failureOf(result) || fallback).trim().split("\n")[0];
+function must(result, what) {
+  if (result.status !== 0) throw Stop.raw(`${what}: ${failureOf(result)}`, "a GitHub command failed");
   return result;
 }
 
@@ -763,10 +768,9 @@ function codexRecheckDispatch(ctx, spec, round, oid, input, job, { declinedRepor
 // not be read, no path and the reason.
 function pullRequestRecord(ctx, id, state) {
   if (!state.pr?.number) return { path: null, error: null, body: null };
-  const result = gh(ctx.repo, ["pr", "view", String(state.pr.number), "--json", "title,body,url"], { allowFailure: true });
-  if (result.status !== 0) return { path: null, error: (result.stderr || result.stdout || "gh pr view failed").trim().split("\n")[0], body: null };
-  let view;
-  try { view = JSON.parse(result.stdout); } catch (error) { return { path: null, error: `gh pr view printed no document: ${error.message}`, body: null }; }
+  const result = hub(ctx).viewPr(state.pr.number);
+  if (result.status !== 0) return { path: null, error: firstLine(result, "reading the pull request failed"), body: null };
+  const view = result.pr;
   const file = path.join(specDir(ctx, id), "pull-request.md");
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, `# Pull request #${state.pr.number}: ${view.title ?? ""}\n\n${view.url ?? state.pr.url ?? ""}\n\n${view.body ?? ""}\n`, { mode: 0o600 });
@@ -1096,7 +1100,7 @@ function composeSent(ctx, id, text) {
  * The live body on GitHub, checked for every line the driver owes it under
  * `## Risk` — never what this run remembers sending, since a person can edit a
  * line out on GitHub after it went — and, when one is missing, sent again: that
- * live body with the missing lines added, through `gh pr edit --body-file` and
+ * live body with the missing lines added, through an edit of the body alone and
  * nothing else. Never a full `publish`, which would push and wait for checks
  * again. True when the live body now says every line, or there is none to say.
  */
@@ -1111,9 +1115,9 @@ function resendBody(ctx, id, state, say) {
   }
   const missing = unsaid(live.body, lines);
   if (missing.length === 0) return true;
-  const edited = gh(ctx.repo, ["pr", "edit", String(number), "--body-file", composeSent(ctx, id, live.body)], { allowFailure: true });
+  const edited = hub(ctx).editPr(number, { bodyFile: composeSent(ctx, id, live.body) });
   if (edited.status !== 0) {
-    const why = (edited.stderr || edited.stdout || "gh pr edit failed").trim().split("\n")[0];
+    const why = firstLine(edited, "updating the pull request failed");
     say.push(`Pull request #${number}'s body could not be sent again (${why}), so it does not yet say under Risk: ${missing.join(" ")}`);
     return false;
   }
@@ -1324,7 +1328,7 @@ function repairDispatch(ctx, spec, state, job) {
     prompt: [
       `Job: fixer`,
       `This is a CI repair: no findings, a failing check. Its record is ${path.join(specDir(ctx, spec.id), "ci.json")}.`,
-      `Pull request #${state.pr?.number ?? "?"} on branch ${state.branch}: read the failed check's log with gh (for example \`gh pr checks ${state.pr?.number ?? ""}\` and \`gh run view --log-failed\`) before changing anything.`,
+      `Pull request #${state.pr?.number ?? "?"} on branch ${state.branch}: read the failed check's log with gh before changing anything: \`gh api repos/{owner}/{repo}/commits/${state.candidateOid ?? "<head commit>"}/check-runs\` lists the checks and their job ids, and \`gh api repos/{owner}/{repo}/actions/jobs/<job id>/logs\` prints a job's log.`,
       `Worktree (work only beneath this path): ${ctx.worktree}`,
       conventionsLine(ctx),
       verifyLine(ctx),
@@ -2408,12 +2412,7 @@ function planRefRefusals(ctx, order, route, fresh) {
 
 // One read-only `gh api` call: the document it printed, or the first line of
 // why there is none.
-function ghRead(ctx, endpoint) {
-  const result = gh(ctx.repo, ["api", endpoint], { allowFailure: true });
-  const error = (result.stderr || result.stdout || "").trim().split("\n")[0];
-  if (result.status !== 0) return { error: error || `gh api exited ${result.status}` };
-  try { return { body: JSON.parse(result.stdout) }; } catch { return { error: "gh api printed no document" }; }
-}
+const ghRead = (ctx, endpoint) => hub(ctx).read(endpoint);
 
 // The two places GitHub keeps rules for a branch: the rulesets that apply to it,
 // and classic branch protection, which only an admin can read. Read once, and
@@ -3392,8 +3391,10 @@ async function start(options) {
     // back with a routing nobody can read, or not come back at all.
     const codexProblem = usesCodex(ctx.config) ? codexVersionProblem(codexBinary()) : null;
     if (codexProblem) throw new Stop(codexProblem);
-    const auth = spawnSync("gh", ["auth", "status"], { encoding: "utf8", shell: false });
-    if (auth.status !== 0) throw Stop.raw((auth.stderr || auth.stdout).trim(), "the GitHub command line is not signed in");
+    // A read of the signed-in user rather than gh's own status command, which goes
+    // through GraphQL and calls a working token invalid where GraphQL is blocked.
+    const auth = hub(ctx).signedIn();
+    if (auth.status !== 0) throw Stop.raw(failureOf(auth), "the GitHub command line is not signed in");
   }
 
   // Not behind the switch above: it needs only git and this repository, and a
@@ -5939,12 +5940,13 @@ async function publish(options) {
   if (!republish) {
     // Where this spec's state says it lands, which `begin` set from the train's
     // route: the plan branch on a plan route, the configured base otherwise.
-    gh(ctx.repo, ["pr", "create", "--base", state.base, "--head", state.branch, "--title", title, "--body-file", sent]);
+    must(hub(ctx).createPr({ base: state.base, head: state.branch, title, bodyFile: sent }), "creating the pull request");
   } else {
-    const edited = gh(ctx.repo, ["pr", "edit", String(state.pr.number), "--title", title, "--body-file", sent], { allowFailure: true });
-    if (edited.status !== 0) say.push(`Pull request #${state.pr.number}'s title and body could not be updated (${(edited.stderr || edited.stdout || "").trim().split("\n")[0]}); it keeps the ones it had.`);
+    const edited = hub(ctx).editPr(state.pr.number, { title, bodyFile: sent });
+    if (edited.status !== 0) say.push(`Pull request #${state.pr.number}'s title and body could not be updated (${firstLine(edited, "")}); it keeps the ones it had.`);
   }
-  const view = JSON.parse(gh(ctx.repo, ["pr", "view", state.branch, "--json", "number,url,headRefOid"]).stdout);
+  const read = must(hub(ctx).viewPr(state.branch), "reading the pull request");
+  const view = { number: read.pr.number, url: read.pr.url, headRefOid: read.pr.headRefOid };
   if (view.headRefOid !== state.candidateOid) throw new Stop(`the pull request heads at ${view.headRefOid}, not the reviewed candidate ${state.candidateOid}`);
   node("gates.mjs", ["pr", statePath(ctx, id), String(view.number), view.url, view.headRefOid]);
   if (readState(ctx, id).state !== "publishing") transition(ctx, id, "publishing");
@@ -6062,7 +6064,7 @@ function waitSpecChecks(ctx, id, state, say, began = null) {
 
 /**
  * One rerun of the failed checks on this commit, asked for at most once: the
- * request is written before `gh run rerun` runs, so a run resumed between the
+ * request is written before the rerun is asked for, so a run resumed between the
  * two never asks again. Only a GitHub Actions row names a run that can be rerun;
  * when a failed row does not, a rerun could not turn the result green and
  * nothing is asked. A request GitHub refuses is recorded as refused, and the
@@ -6081,9 +6083,9 @@ function requestRerun(ctx, id, state, outcome, say) {
   const request = { candidate: state.candidateOid, requestedAt: new Date().toISOString(), failed: failed.map((row) => row.name), runs, checks: outcome.checks };
   writeRoundFile(file, `${JSON.stringify(request, null, 2)}\n`);
   for (const run of runs) {
-    const asked = gh(ctx.repo, ["run", "rerun", run, "--failed"], { allowFailure: true });
+    const asked = hub(ctx).rerunFailedJobs(run);
     if (asked.status === 0) continue;
-    const why = (asked.stderr || asked.stdout || "gh run rerun failed").trim().split("\n")[0];
+    const why = firstLine(asked, "rerunning the failed jobs failed");
     writeRetry(dir, { kind: "ci", candidate: state.candidateOid, failed: request.failed, first: file, second: null, result: "refused", reason: why });
     say.push(`The failed checks could not be rerun (${why}), so the first failure stands.`);
     return { ...request, file, refused: true };
@@ -7262,13 +7264,14 @@ async function currentBase(ctx) {
 // The plan pull request as GitHub has it now, or a stop: read as "not there",
 // a merged plan would be opened again.
 function viewPlanPr(ctx, selector, { allowMissing = false } = {}) {
-  const result = gh(ctx.repo, ["pr", "view", String(selector), "--json", "number,url,state,headRefOid,baseRefName,mergeCommit"], { allowFailure: true });
+  const result = hub(ctx).viewPr(selector);
   if (result.status !== 0) {
     if (allowMissing) return null;
     throw Stop.beneath(`could not read the plan's pull request #${selector} from GitHub, so whether it is open or merged is unknown, `
-      + "and nothing was decided from it; run this again.", result.stderr || result.stdout);
+      + "and nothing was decided from it; run this again.", failureOf(result));
   }
-  try { return JSON.parse(result.stdout); } catch (error) { throw Stop.raw(`gh pr view printed no document for the plan's pull request: ${error.message}`, "GitHub's answer about the plan's pull request could not be read"); }
+  const { number, url, state, headRefOid, baseRefName, mergeCommit } = result.pr;
+  return { number, url, state, headRefOid, baseRefName, mergeCommit };
 }
 
 // What a person is told the plan pull request is, and what `end` and the
@@ -7543,17 +7546,17 @@ async function openPlanPullRequest(ctx, record, tip, options, say) {
   let view = record.pr?.number ? viewPlanPr(ctx, record.pr.number) : viewPlanPr(ctx, route.branch, { allowMissing: true });
   if (view && (view.state !== "OPEN" || view.baseRefName !== route.base)) view = null;
   if (!view) {
-    gh(ctx.repo, ["pr", "create", "--base", route.base, "--head", route.branch, "--title", title, "--body-file", sent.file]);
+    must(hub(ctx).createPr({ base: route.base, head: route.branch, title, bodyFile: sent.file }), "creating the plan's pull request");
     view = viewPlanPr(ctx, route.branch);
     say.push(`Opened the plan's pull request #${view.number} from ${route.branch} into ${route.base}: ${view.url}`);
   } else if (record.bodySent !== hash || record.title !== title) {
     // A body not sent is not recorded as sent: the next run tries again, and
     // nothing waits on checks or merges while GitHub holds a body that may lack
     // what the ship says under Risk.
-    const edited = gh(ctx.repo, ["pr", "edit", String(view.number), "--title", title, "--body-file", sent.file], { allowFailure: true });
+    const edited = hub(ctx).editPr(view.number, { title, bodyFile: sent.file });
     if (edited.status !== 0) {
       throw Stop.beneath(`the plan's pull request #${view.number} could not be updated; it keeps the body it had, which may lack what `
-        + "the ship says under Risk, so nothing else was done. Run this again to send it.", edited.stderr);
+        + "the ship says under Risk, so nothing else was done. Run this again to send it.", failureOf(edited));
     }
     say.push(`The plan's pull request #${view.number} now carries the body and title as written.`);
   }

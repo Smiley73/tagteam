@@ -543,8 +543,8 @@ git -C "$R" config --type=bool --get commit.gpgsign                     # read-o
 git -C "$R" config --get gpg.format                                     # read-only: with ssh, a key has to be named
 git -C "$R" config --get user.signingkey                                # read-only: the key, for ssh
 git -C "$R" config --get gpg.ssh.defaultKeyCommand                      # read-only: or the command that finds one, for ssh
-gh pr create --base plan/<slug> --head "<branch>" --title "<title>" --body-file <file>
-gh pr view <number> --json state,mergedAt,mergeCommit,headRefOid,baseRefName  # read-only: the merge commit a squash made
+gh api -X POST repos/{owner}/{repo}/pulls -f title="<title>" -f head="<branch>" -f base=plan/<slug> -F body=@<file>
+gh api repos/{owner}/{repo}/pulls/<number>                              # read-only: state, merged_at, merge_commit_sha — the merge commit a squash made
 ```
 
 The push creates the plan branch at `start` and is never forced. Every commit the
@@ -636,10 +636,10 @@ check, the landing check's four and the whole-plan check's snapshot, these are
 its forms:
 
 ```bash
-gh pr create --base <base> --head plan/<slug> --title "<title>" --body-file <file>   # the plan's own pull request
-gh pr edit <number> --title "<title>" --body-file <file>                            # its body, when the orchestrator rewrote it
-gh pr view plan/<slug> --json number,url,state,headRefOid,baseRefName,mergeCommit    # read-only: open, merged, and where it heads
-gh pr checks <number> --json name,state,bucket,link,completedAt                      # read-only, through ci-wait.mjs
+gh api -X POST repos/{owner}/{repo}/pulls -f title="<title>" -f head=plan/<slug> -f base=<base> -F body=@<file>   # the plan's own pull request
+gh api -X PATCH repos/{owner}/{repo}/pulls/<number> -f title="<title>" -F body=@<file>                             # its body, when the orchestrator rewrote it
+gh api "repos/{owner}/{repo}/pulls?head=<owner>:plan/<slug>&state=all"                                            # read-only: open, merged, and where it heads
+gh api "repos/{owner}/{repo}/commits/<head>/check-runs?per_page=100&page=<n>"                                     # read-only, through ci-wait.mjs, with .../status beside it
 git -C "$R" merge-base <planTip> <baseOid>                    # read-only: the reviewed base, worked out for this tip
 git -C "$R" cat-file blob <commit>:<file>                     # read-only: a version line at the tip and on the base
 git -C "$W" checkout --detach <planTip>                       # the tip the landing check and the merge of the base start from
@@ -651,8 +651,8 @@ git -C "$W" commit-tree -S <tree> -p <planTip> -p <baseOid> -m "<message>"   # t
 git -C "$W" merge --quit                                      # the merge is committed; nothing is left in progress
 git -C "$W" switch --discard-changes --detach <mergeCommit>   # the worktree on it, as it is
 git -C "$R" push origin <mergeCommit>:refs/heads/plan/<slug>  # the push above: recorded before, confirmed after
-gh pr merge <number> --merge --match-head-commit <planTip> --delete-branch=false   # merge.mjs, on a person's Merge only
-gh pr merge <number> --squash --match-head-commit <planTip> --delete-branch=false  # merge.mjs, on a person's Squash only
+gh api -X PUT repos/{owner}/{repo}/pulls/<number>/merge -f merge_method=merge -f sha=<planTip>    # merge.mjs, on a person's Merge only
+gh api -X PUT repos/{owner}/{repo}/pulls/<number>/merge -f merge_method=squash -f sha=<planTip>   # merge.mjs, on a person's Squash only
 git -C "$R" push origin --delete plan/<slug>                  # once the plan's pull request has merged
 ```
 
@@ -808,8 +808,8 @@ were shown, and `merge.mjs` re-reads it — with every result the person was sho
 
 **It authorizes `merge.mjs`, and nothing else.** `merge.mjs` re-fetches,
 compares `origin/<base>` against the base the review was bound to, and re-reads
-the live pull request's target and head before it merges. A hand-rolled `gh pr
-merge` skips all three.
+the live pull request's target and head before it merges. A merge by hand, on
+GitHub or through `gh`, skips all three.
 
 A base that has moved is not a refusal on its own. The base `merge.mjs` accepts
 is the reviewed one *or* a base a landing check cleared for this exact candidate:

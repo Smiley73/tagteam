@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { git, stagePlan, ship, shipThrough, pullsOf, ghCalls, onOrigin, A_CHANGE } from "./ship-stage.mjs";
+import { git, stagePlan, ship, shipThrough, pullsOf, onOrigin, A_CHANGE, restCalls, isMergeCall } from "./ship-stage.mjs";
 
 const CI = ".github/workflows/ci.yml";
 const OTHER = ".github/workflows/other.yml";
@@ -21,7 +21,7 @@ function approving(staged, workflows) {
   git(staged.repo, "push", "origin", "main");
 }
 
-const merges = (env) => ghCalls(env).filter((argv) => argv[0] === "pr" && argv[1] === "merge");
+const merges = (env) => restCalls(env).filter((call) => isMergeCall(call));
 
 test("a spec that changes exactly the workflow file the plan approved for it merges into the plan branch at finish without asking", () => {
   const staged = stagePlan();
