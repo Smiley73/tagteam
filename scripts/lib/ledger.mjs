@@ -4,7 +4,10 @@
 // are disclosure only, and never become an entry. `failing` holds the verify
 // commands whose lines among them say that they fail without the change too: what
 // the plan's pull request states, and so the only disclosure a check of the whole
-// plan may accept.
+// plan may accept. `unreviewed` holds the commits a person pushed on top of a
+// spec's reviewed commit before merging its pull request by hand: no spec's
+// review read them, so the whole-plan check is told of them and the plan's pull
+// request lists them.
 import fs from "node:fs";
 import path from "node:path";
 import { isPullRequestFinding } from "../collect-findings.mjs";
@@ -16,6 +19,7 @@ export function readLedger(shipDir) {
   const ledger = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
   return {
     entries: ledger.entries ?? [], retries: ledger.retries ?? [], failing: ledger.failing ?? [],
+    unreviewed: ledger.unreviewed ?? [],
     acceptedCommands: ledger.acceptedCommands ?? [], acceptedChecks: ledger.acceptedChecks ?? []
   };
 }
@@ -55,18 +59,24 @@ export function entriesOf(spec, commit, open, accepted, carried = new Set(), onP
 /**
  * `entries` and `retries` (the lines that disclose them) written into the
  * ledger, each once, with the `failing` commands the lines among `retries` say
- * fail without the change. Returns how many entries the ledger holds for `spec`.
+ * fail without the change, and `unreviewed` — `{ pr, reviewedOid, headOid,
+ * commits: [{ oid, files }] }`, or null — once for the spec. Returns how many
+ * entries the ledger holds for `spec`.
  */
-export function enterMerge(shipDir, spec, { entries, retries, failing = [] }) {
+export function enterMerge(shipDir, spec, { entries, retries, failing = [], unreviewed = null }) {
   const ledger = readLedger(shipDir);
+  const unread = unreviewed && !ledger.unreviewed.some((item) => item.spec === spec) ? [{ spec, ...unreviewed }] : [];
   const known = new Set(ledger.entries.map((entry) => entry.id));
   const said = new Set(ledger.retries.map((retry) => `${retry.spec}\n${retry.line}`));
   const added = entries.filter((entry) => !known.has(entry.id));
   const disclosed = retries.filter((line) => !said.has(`${spec}\n${line}`)).map((line) => ({ spec, line }));
   const stated = failing.filter((command) => !ledger.failing.some((item) => item.spec === spec && item.command === command)).map((command) => ({ spec, command }));
-  const next = { ...ledger, entries: [...ledger.entries, ...added], retries: [...ledger.retries, ...disclosed], failing: [...ledger.failing, ...stated] };
+  const next = {
+    ...ledger, entries: [...ledger.entries, ...added], retries: [...ledger.retries, ...disclosed], failing: [...ledger.failing, ...stated],
+    unreviewed: [...ledger.unreviewed, ...unread]
+  };
   const count = next.entries.filter((entry) => entry.spec === spec).length;
-  if (added.length === 0 && disclosed.length === 0 && stated.length === 0) return count;
+  if (added.length === 0 && disclosed.length === 0 && stated.length === 0 && unread.length === 0) return count;
   const file = ledgerPath(shipDir);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
@@ -146,16 +156,31 @@ export function pendingLine(entry, { merges, recommendation }) {
   return `- ${describe(entry)} — ${status}: ${ADVICE[recommendation]}. Merged by hand as it is, ${carried}.`;
 }
 
+const short = (oid) => String(oid).slice(0, 12);
+
 /**
- * The plan pull request's lines under `## Risk`: every entry and every retry
- * disclosure, grouped by the spec they came from, in the order specs merged.
+ * The line under `## Risk` for commits a person added on top of a spec's
+ * reviewed commit before merging its pull request by hand: which pull request,
+ * which commit was reviewed, and each commit no review read, with its files.
  */
-export function planLines({ entries, retries }) {
+export function unreviewedLine({ pr, reviewedOid, headOid, commits }) {
+  const listed = commits.map((commit) => `${short(commit.oid)} (${commit.files.length > 0 ? commit.files.join(", ") : "no files"})`).join("; ");
+  return `- Pull request #${pr} was merged by hand at ${short(headOid)}, ${commits.length} commit(s) on top of the reviewed commit `
+    + `${short(reviewedOid)}; no review of the spec read ${commits.length === 1 ? "it" : "them"}: ${listed}.`;
+}
+
+/**
+ * The plan pull request's lines under `## Risk`: every entry, every retry
+ * disclosure and every commit merged unreviewed, grouped by the spec they came
+ * from, in the order specs merged.
+ */
+export function planLines({ entries, retries, unreviewed = [] }) {
   // What a person accepted is said once, with the reasons, by the acceptance's own lines.
   entries = entries.filter((entry) => entry.reason !== ACCEPTED_EMPTY);
-  const specs = [...new Set([...entries, ...retries].map((item) => item.spec))];
+  const specs = [...new Set([...entries, ...retries, ...unreviewed].map((item) => item.spec))];
   return specs.flatMap((spec) => [
     `From ${spec}:`,
+    ...unreviewed.filter((item) => item.spec === spec).map((item) => unreviewedLine(item)),
     ...entries.filter((entry) => entry.spec === spec).map((entry) => entryLine(entry)),
     ...retries.filter((retry) => retry.spec === spec).map((retry) => retry.line)
   ]);

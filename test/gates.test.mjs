@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  initState, recordPlanRoute, transition, bindCandidate, recordGate, recordPr, evaluate, adoptMerge, reconcileBudgets, repairScope,
+  initState, recordPlanRoute, transition, bindCandidate, recordGate, recordPr, evaluate, adoptMerge, commitsAbove, reconcileBudgets, repairScope,
   budgetTaken, resolveRoles, grantFixRound, readApprovedWorkflows
 } from "../scripts/gates.mjs";
 import { allocateRound, listRounds } from "../scripts/lib/rounds.mjs";
@@ -932,6 +932,111 @@ test("adoption refuses a pull request that merged some other commit", () => {
     () => adoptMerge(withPr(reviewed()), asMerged({ headOid: B })),
     /is not the candidate/
   );
+});
+
+// --- adopting a hand merge whose head builds on the reviewed commit ---
+//
+// A spec stopped for a person; someone pushed a small fix on top of the reviewed
+// commit to the spec's branch and merged the pull request into the plan branch by
+// hand. The strict rule left that spec waiting forever, holding back the
+// whole-plan check. On a plan branch it is adopted, with the extra commits kept
+// as nobody's review; straight to the base, and for any head that does not build
+// on the reviewed commit, it is refused in words a person can act on.
+
+const D = "d".repeat(40);
+const EXTRA = [{ oid: D, files: ["app.js"] }];
+// `reviewed()` as it waits on its own plan branch, with its pull request recorded.
+const withPlanPr = (state, number = 53) => recordPr({ ...state, state: "awaiting-approval" }, {
+  number, url: `https://github.com/o/r/pull/${number}`, headOid: state.candidateOid
+});
+const intoPlan = (overrides = {}) => asMerged({ baseRefName: PLAN_BASE, ...overrides });
+
+test("a hand merge at exactly the reviewed commit is adopted as before, with nothing recorded as unreviewed", () => {
+  const adopted = adoptMerge(withPlanPr(reviewed()), intoPlan({ above: [] }), CONFIG);
+  assert.equal(adopted.state, "merged");
+  assert.equal(adopted.candidateOid, A);
+  assert.equal(adopted.mergedHeadOid, undefined);
+  const entry = adopted.history.at(-1).adopted;
+  assert.equal(entry.headOid, A);
+  assert.equal(entry.unreviewed, undefined);
+  assert.equal(entry.reviewedOid, undefined);
+});
+
+test("on a plan branch, a hand merge whose head is a descendant of the reviewed commit is adopted, its extra commits kept as unreviewed", () => {
+  const adopted = adoptMerge(withPlanPr(reviewed()), intoPlan({ headOid: D, above: EXTRA }), CONFIG);
+  assert.equal(adopted.state, "merged");
+  // The reviewed commit stays the candidate; the merged head is stored beside it.
+  assert.equal(adopted.candidateOid, A);
+  assert.equal(adopted.mergedHeadOid, D);
+  const entry = adopted.history.at(-1).adopted;
+  assert.equal(entry.from, "awaiting-approval");
+  assert.equal(entry.headOid, D);
+  assert.equal(entry.reviewedOid, A);
+  assert.deepEqual(entry.unreviewed, EXTRA);
+  // The gates are about the reviewed commit, and still say so.
+  assert.equal(entry.evidence.review, "clean");
+});
+
+test("straight to the base, a descendant head is refused, saying why and what is missing", () => {
+  const error = (() => {
+    try { adoptMerge(withPr(reviewed()), asMerged({ headOid: D, above: EXTRA }), CONFIG); } catch (caught) { return caught; }
+    return null;
+  })();
+  assert.ok(error, "a descendant head straight to the base was adopted");
+  assert.equal(error.refusal, "head");
+  assert.match(error.message, /#53 merged d{40}, which is not the candidate a{40}/);
+  assert.match(error.message, /adds 1 commit\(s\) nobody reviewed on top of it/);
+  assert.match(error.message, /merges straight into main/);
+});
+
+test("a head that does not build on the reviewed commit is refused on a plan branch and straight to the base, saying so", () => {
+  for (const [state, facts] of [[withPlanPr(reviewed()), intoPlan({ headOid: B, above: null })], [withPr(reviewed()), asMerged({ headOid: B, above: null })]]) {
+    const error = (() => {
+      try { adoptMerge(state, facts, CONFIG); } catch (caught) { return caught; }
+      return null;
+    })();
+    assert.ok(error, "a head that does not build on the reviewed commit was adopted");
+    assert.equal(error.refusal, "head");
+    assert.match(error.message, /#53 merged b{40}, which is not the candidate a{40}/);
+    assert.match(error.message, /does not build on it: .*rewritten, rebased or replaced/);
+  }
+});
+
+test("a pull request not merged, or merged into another branch, is not a head refusal", () => {
+  const notMerged = (() => { try { adoptMerge(withPlanPr(reviewed()), intoPlan({ merged: false, headOid: B })); } catch (caught) { return caught; } })();
+  assert.equal(notMerged.refusal, undefined);
+  const elsewhere = (() => { try { adoptMerge(withPlanPr(reviewed()), asMerged({ headOid: B, baseRefName: "release" })); } catch (caught) { return caught; } })();
+  assert.match(elsewhere.message, /merged into release/);
+  assert.equal(elsewhere.refusal, undefined);
+});
+
+test("commitsAbove reads what a head adds on top of the reviewed commit from git, and null for a head that does not build on it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tagteam-above-"));
+  const run = (...args) => {
+    const result = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (file, text) => {
+    fs.writeFileSync(path.join(dir, file), text);
+    run("add", "-A");
+    run("-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file);
+    return run("rev-parse", "HEAD");
+  };
+  run("init", "-q");
+  commit("base.txt", "base\n");
+  const reviewedOid = commit("app.js", "reviewed\n");
+  const fix = commit("app.js", "fixed\n");
+  const note = commit("notes.md", "note\n");
+  assert.deepEqual(commitsAbove(dir, reviewedOid, reviewedOid), []);
+  assert.deepEqual(commitsAbove(dir, reviewedOid, note), [{ oid: fix, files: ["app.js"] }, { oid: note, files: ["notes.md"] }]);
+  // A rewrite of the reviewed commit: its parent, amended.
+  run("checkout", "-q", `${reviewedOid}^`);
+  const rewritten = commit("app.js", "rewritten\n");
+  assert.equal(commitsAbove(dir, reviewedOid, rewritten), null);
+  // A head this clone does not hold, and no origin to fetch it from: git cannot tell.
+  assert.throws(() => commitsAbove(dir, reviewedOid, D, { number: 53 }), /is not in/);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("adoption refuses an open pull request, and one that does not exist", () => {
