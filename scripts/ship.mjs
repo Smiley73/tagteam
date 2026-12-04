@@ -46,7 +46,7 @@ import { runSetupCommands } from "./worktree-setup.mjs";
 import { verify as verifyCommands } from "./verify-run.mjs";
 import { listRounds } from "./lib/rounds.mjs";
 import { REPO_LENS_DIR } from "./lib/lenses.mjs";
-import { reviewOpenLifts, adoptMerge, isFinishedState, readMergedPr, repairScope, resolveLensBriefs, resolveRoles } from "./gates.mjs";
+import { reviewOpenLifts, adoptMerge, commitsAbove, isFinishedState, readMergedPr, repairScope, resolveLensBriefs, resolveRoles } from "./gates.mjs";
 import { BASE_NOT_ACCEPTED, VERSION_NOT_ONE_INCREASE } from "./merge.mjs";
 import {
   GIT_MINIMUM, checkLanding, dryRunMerge, gitIsAtLeast, landingDecision, landingMessage, mergeWithLanding, parseGitVersion,
@@ -1041,13 +1041,15 @@ const enteredLines = (count) =>
 
 // A merge into the plan branch, written into the plan's ledger before the spec
 // is recorded as merged, so a run that dies in between writes it on adoption.
-// Returns how many entries the ledger holds for this spec.
-function enterLedger(ctx, id, state) {
+// `unreviewed` is the commits a person added on top of the reviewed commit
+// before merging by hand, as `reconcileMerged` found them, or null. Returns how
+// many entries the ledger holds for this spec.
+function enterLedger(ctx, id, state, unreviewed = null) {
   const standing = planStanding(ctx, id, state);
   if (!standing) return 0;
   return enterMerge(ctx.shipDir, id, {
     entries: standing.entries, retries: [...retryLines(ctx, id, state.base), ...failsWithoutLines(ctx, id, state)],
-    failing: disclosedFor(ctx.shipDir, id, state.candidateOid)
+    failing: disclosedFor(ctx.shipDir, id, state.candidateOid), unreviewed
   });
 }
 
@@ -2335,9 +2337,11 @@ function unplacedStop(ctx, walk, unplaced) {
  * a squash and its record would be a false stop.
  *
  * Whether a merge is one adoption would take is asked of `adoptMerge` itself on
- * the facts GitHub gives, before anything is written; a pull request merged at a
- * head nobody reviewed is never adopted, so its commit is never recorded as the
- * ship's and the tip check stops on it. Then every squash found is placed at
+ * the facts GitHub gives, and on what git says the merged head adds on top of
+ * the reviewed commit, before anything is written. A head that builds on the
+ * reviewed commit is adopted, with the commits above it entered in the ledger as
+ * unreviewed; any other head nobody reviewed is never adopted, and the run stops
+ * saying so, rather than going on to ask about a pull request already merged. Then every squash found is placed at
  * once by `walkToRecord`, so specs merged one after another are taken in
  * together, in whatever order they merged. The record moves first and each
  * spec's state second: a run that dies between the two finds the squash already
@@ -2352,6 +2356,7 @@ async function reconcileMerged(ctx, { own = null, landed = false } = {}) {
   const route = routeOf(ctx);
   const result = { say: [], adopted: new Set() };
   const found = [];
+  const refused = [];
   for (const spec of unitsInOrder(ctx)) {
     if (!exists(statePath(ctx, spec.id))) continue;
     const state = readState(ctx, spec.id);
@@ -2360,16 +2365,41 @@ async function reconcileMerged(ctx, { own = null, landed = false } = {}) {
     const facts = mergeFactsOf(ctx, state.pr.number, required
       ? `${spec.id} is merged and the plan branch's record has not followed it; nothing else was recorded`
       : `whether ${spec.id} is merged into ${route.branch} is not known, and nothing was recorded`);
-    try { adoptMerge(state, facts); } catch (error) {
-      if (required) {
-        throw Stop.beneath(`${spec.id} was merged, and GitHub's account of pull request #${state.pr.number} does not match what the `
-          + "ship recorded for it. Nothing was recorded; look at the pull request, then run this again.", error.message);
-      }
+    const asked = await aboveReviewed(ctx, spec.id, state, facts);
+    if (asked.problem && !required) {
+      refused.push(asked.problem);
       continue;
     }
-    found.push({ id: spec.id, squash: facts.mergeCommitOid ?? null });
+    facts.above = asked.above;
+    let adopted;
+    try { adopted = adoptMerge(state, facts, ctx.config); } catch (error) {
+      if (required) {
+        throw Stop.beneath(`${spec.id} was merged, and GitHub's account of pull request #${state.pr.number} does not match what the `
+          + "ship recorded for it. Nothing was recorded; look at the pull request, then run this again.", asked.problem ?? error.message);
+      }
+      // Said, never passed over: a spec left waiting on a pull request already
+      // merged holds back everything after it. Every other spec is still taken
+      // in first, so one such spec does not keep the rest out of the record.
+      if (error.refusal) refused.push(unadoptableStop(ctx, spec.id, state, facts, route.branch, error.message));
+      continue;
+    }
+    const unreviewed = adopted.history.at(-1).adopted.unreviewed ?? null;
+    found.push({
+      id: spec.id, squash: facts.mergeCommitOid ?? null,
+      unreviewed: unreviewed && { pr: state.pr.number, reviewedOid: state.candidateOid, headOid: facts.headOid, commits: unreviewed }
+    });
   }
-  if (found.length === 0) return result;
+  // A spec `finish` has just merged is recorded whatever else is found: the
+  // refusals are said beside it, and stop the next run, before anything else.
+  const held = () => {
+    if (refused.length === 0) return result;
+    if (landed) {
+      result.say.push(...refused);
+      return result;
+    }
+    throw new Stop(refused.join(" "));
+  };
+  if (found.length === 0) return held();
 
   const walk = await walkToRecord(ctx, new Set(found.map((entry) => entry.squash).filter(Boolean)));
   const tip = routeOf(ctx).tipOid;
@@ -2380,14 +2410,55 @@ async function reconcileMerged(ctx, { own = null, landed = false } = {}) {
       continue;
     }
     if (entry.id === own) continue;
-    const entered = enterLedger(ctx, entry.id, readState(ctx, entry.id));
-    node("gates.mjs", ["adopt-merge", statePath(ctx, entry.id), "--repo", ctx.repo]);
+    const entered = enterLedger(ctx, entry.id, readState(ctx, entry.id), entry.unreviewed);
+    node("gates.mjs", ["adopt-merge", statePath(ctx, entry.id), "--repo", ctx.repo, "--config", ctx.configPath]);
     result.adopted.add(entry.id);
-    result.say.push(`${entry.id} was found merged into ${route.branch} at the reviewed commit; recorded, and the plan branch's record follows it.`,
-      ...enteredLines(entered));
+    result.say.push(entry.unreviewed
+      ? `${entry.id} was found merged into ${route.branch} by hand, at ${short(entry.unreviewed.headOid)}: ${entry.unreviewed.commits.length} `
+        + `commit(s) on top of the reviewed commit ${short(entry.unreviewed.reviewedOid)} that no review of it read. Recorded as merged with `
+        + "those commits listed as unreviewed in the plan's ledger: the whole-plan check is told to read them, and the plan's pull "
+        + "request lists them under Risk."
+      : `${entry.id} was found merged into ${route.branch} at the reviewed commit; recorded, and the plan branch's record follows it.`,
+    ...enteredLines(entered));
   }
   if (unplaced.length > 0) throw new Stop(unplacedStop(ctx, walk, unplaced));
-  return result;
+  return held();
+}
+
+// What a merged head adds on top of `state`'s reviewed commit, as `adoptMerge`
+// takes it: asked of git only for a pull request merged into the branch the spec
+// targets at some other head, under the clone's fetch lock. A head git cannot
+// place is a `problem` to say, since "not built on the reviewed commit" would
+// then be a guess.
+async function aboveReviewed(ctx, id, state, facts) {
+  if (!facts.merged || facts.headOid === state.candidateOid || facts.baseRefName !== state.base) return { above: null };
+  if (!/^[0-9a-f]{40,64}$/.test(facts.headOid ?? "")) return { above: null };
+  try {
+    return { above: await withPrimaryGitLock(ctx.repo, () => commitsAbove(ctx.repo, state.candidateOid, facts.headOid, { number: state.pr.number, branch: state.branch })) };
+  } catch (error) {
+    return {
+      above: null,
+      problem: `${id}'s pull request #${state.pr.number} was merged at ${short(facts.headOid)}, not at the reviewed commit `
+        + `${short(state.candidateOid)}, and git could not tell whether that head builds on it (${firstLineOf(error.message)}). `
+        + `Nothing was recorded for ${id}; run this again once origin can be fetched.`
+    };
+  }
+}
+
+const firstLineOf = (text) => String(text ?? "").trim().split("\n")[0];
+
+// The stop for a spec whose pull request merged into `branch` at a head
+// adoption refuses: which pull request, which commit was reviewed and which was
+// merged, why it was refused, and what a person can do about it.
+function unadoptableStop(ctx, id, state, facts, branch, why) {
+  const pr = `pull request #${state.pr.number}`;
+  const head = short(facts.headOid);
+  return `${id}'s ${pr} was merged into ${branch} at ${head}, but the commit its review was bound to is ${short(state.candidateOid)}, `
+    + `so it was not recorded as merged: ${why}. ${id} stays waiting while ${pr} is already merged, which holds back every spec after `
+    + `it and the whole-plan check. Look at what ${pr} merged. If it is what you want, record ${id} as merged as it is with `
+    + `node ${q(path.join(SCRIPTS, "gates.mjs"))} state ${q(statePath(ctx, id))} merged, and run this again: the ship then stops on `
+    + `${branch} holding a commit it did not record, and asks whether to take it in. If it is not, revert it on ${branch} with a `
+    + "pull request of your own, record the spec as merged the same way, and plan its work again.";
 }
 
 // Why this plan's branch could not be made: its name is not a Git branch, or a
@@ -3615,10 +3686,20 @@ async function begin(options) {
   if (reconciled.adopted.has(id)) return finishNext(ctx, id, say);
   // On a plan branch every merged pull request was looked for above.
   if (!planRoute && state.pr && state.state !== "merged") {
-    const adopted = node("gates.mjs", ["adopt-merge", statePath(ctx, id), "--repo", ctx.repo], { allow: [1] });
+    const adopted = node("gates.mjs", ["adopt-merge", statePath(ctx, id), "--repo", ctx.repo, "--config", ctx.configPath], { allow: [1] });
     if (adopted.status === 0) {
       say.push(`${id} was merged by a person at the reviewed commit; recorded and skipped.`);
       return finishNext(ctx, id, say);
+    }
+    // A merged pull request whose head adoption refuses is said, not re-asked
+    // about: finish would only put the same question again over a merge that
+    // has already happened.
+    const refused = lastJson(adopted.stdout);
+    if (refused?.refusal) {
+      throw new Stop(`${id}'s pull request #${state.pr.number} is already merged into ${state.base}, but not at the commit its review was `
+        + `bound to, ${short(state.candidateOid)}, so it was not recorded as merged: ${refused.error}. Look at what the pull request `
+        + `merged. If it is what you want, record ${id} as merged as it is with node ${q(path.join(SCRIPTS, "gates.mjs"))} state `
+        + `${q(statePath(ctx, id))} merged, and run this again; if it is not, revert it on ${state.base} yourself first.`);
     }
     state = readState(ctx, id);
   }
@@ -4012,7 +4093,20 @@ async function restartPointed(ctx, id, pointed, options, retry = (flag) => nextC
 }
 
 function finishNext(ctx, id, say) {
-  emit({ say, next: followingCommand(ctx, id) });
+  const next = followingCommand(ctx, id);
+  emit({ say: [...say, ...heldLines(ctx, next)], next });
+}
+
+// When the specs are done but for some waiting for a person, on a plan branch:
+// which specs or whole-plan fix units hold the whole-plan check back, so that `end` is not read as the
+// plan being finished. Nothing off the plan route, or when `next` is not `end`.
+function heldLines(ctx, next) {
+  if (next !== nextCommand(ctx, "end", null) || !isPlanRoute(routeOf(ctx)) || readPlanLanding(ctx.shipDir).merged) return [];
+  const held = [...specsInOrder(ctx), ...fixUnitSpecs(ctx)].filter((spec) => !finished(ctx, spec.id));
+  if (held.length === 0) return [];
+  const named = held.map((spec) => `${spec.id} (${stateOf(ctx, spec.id) ?? "not started"})`).join(", ");
+  return [`The whole-plan check has not run: it waits until every spec has merged, and ${named} ${held.length > 1 ? "have" : "has"} not. `
+    + `Run ${nextCommand(ctx, "begin", held[0].id)} to see what ${held[0].id} is waiting for.`];
 }
 
 // What runs after `id`: the next spec in order that is not merged, and once
@@ -6590,7 +6684,7 @@ function wholePlanTarget(ctx, record) {
 async function sendWholePlanReviewer(ctx, record, { resend = false } = {}) {
   const job = resolveJobs(ctx).jobs["review-lens"];
   const dispatch = reviewerDispatch(ctx, wholePlanTarget(ctx, record), record.tip, WHOLE_PLAN_LENS,
-    path.join(PLUGIN, "prompts", WHOLE_PLAN_BRIEF), job, ledgerLines(ctx, record));
+    path.join(PLUGIN, "prompts", WHOLE_PLAN_BRIEF), job, [...unreviewedLines(ctx), ...ledgerLines(ctx, record)]);
   const sent = await sendSet(ctx, null, {
     kind: resend ? "whole-plan-resend" : "whole-plan", agents: [{ dispatch, job, name: "the whole-plan reviewer" }],
     step: "plan-collect", home: checkHome(ctx, record.n)
@@ -6604,6 +6698,20 @@ async function sendWholePlanReviewer(ctx, record, { resend = false } = {}) {
 // verdicts. An empty ledger hands the reviewer nothing.
 const ledgerSnapshotPath = (ctx, n) => path.join(checkRoundDir(ctx.shipDir, n), "ledger.json");
 const ledgerVerdictsPath = (ctx, n) => path.join(checkRoundDir(ctx.shipDir, n), "ledger-verdicts.json");
+
+// The commits merged into the plan branch that no spec's review read, as the
+// whole-plan reviewer is told of them: the brief's "Commits no review read"
+// says what to do with them.
+function unreviewedLines(ctx) {
+  const { unreviewed } = readLedger(ctx.shipDir);
+  if (unreviewed.length === 0) return [];
+  return [
+    "Commits no review read (review each as the brief's \"Commits no review read\" says):",
+    ...unreviewed.flatMap((item) => item.commits.map((commit) => `- ${commit.oid}, from ${item.spec}'s pull request #${item.pr} `
+      + `(fetch refs/pull/${item.pr}/head from origin if this clone does not hold it), on top of its reviewed commit ${item.reviewedOid}`
+      + `${commit.merges ? `, a merge of ${commit.merges}` : ""}; files: ${commit.files.length > 0 ? JSON.stringify(commit.files) : "none"}`))
+  ];
+}
 
 function ledgerLines(ctx, record) {
   const snapshot = ledgerSnapshotPath(ctx, record.n);
@@ -7383,7 +7491,7 @@ function bodyFacts(ctx, file) {
     ...(landsAs ? { version: landsAs, versionLine: `the ship adds "${landsAsLine(landsAs)}" under ## Summary itself` } : {}),
     ...(carried ? {
       ledger: {
-        riskLines: "the ship adds under ## Risk itself every finding a spec carried into the plan branch open, every failure that passed when run again, and every verify command that fails with and without a change",
+        riskLines: "the ship adds under ## Risk itself every finding a spec carried into the plan branch open, every commit merged by hand that no review read, every failure that passed when run again, and every verify command that fails with and without a change",
         entries
       }
     } : {})

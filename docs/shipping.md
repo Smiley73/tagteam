@@ -255,6 +255,20 @@ with no agent to ask for a report, still waits, and so does everything that
 merges straight into the base. An agent that leaves a report the run cannot use
 is sent back for it once, and a person decides if that fails too.
 
+You can also merge a spec's pull request into the plan branch yourself, after
+pushing commits of your own on top of the reviewed commit, for instance to fix
+what stopped it. The next run records the spec as merged, keeps the reviewed
+commit as the one that was reviewed, and lists your commits, with the files each
+changed, as unreviewed: the whole-plan check is told to review them, and the
+plan's pull request lists them under Risk. A merge of the plan branch into the
+spec's branch, such as GitHub's "Update branch", is listed with only what the
+merge changed itself. A pull request merged at a head that
+does not build on the reviewed commit, because the branch was rewritten or
+rebased, is not recorded: the run stops, naming the pull request, the reviewed
+commit and the merged head, and giving the command that records the spec as
+merged as it is if that is what you want. Into the base, only the reviewed
+commit itself is recorded, and any other head stops the same way.
+
 An open finding can stop being a stop on a plan branch too, if you turn
 carrying on (`carry` in `.tagteam/config.json`; it is off by default). Then a
 spec whose fix rounds have run out merges into the plan branch anyway: each open

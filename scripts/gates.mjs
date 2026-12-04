@@ -9,6 +9,7 @@
 // compaction.
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { RoundBudgetExhausted, allocateRound, listRounds } from "./lib/rounds.mjs";
 import { REPO_LENS_DIR, lensBrief } from "./lib/lenses.mjs";
 import { isMain } from "./lib/is-main.mjs";
@@ -659,16 +660,23 @@ export function recordPr(state, { number, url, headOid }) {
 // Merging unreviewed work stays the owner's call to make and the owner's call to
 // answer for; what this refuses to do is leave the file claiming a spec is still
 // under review when it is already in the base branch.
-export function adoptMerge(state, { merged, headOid, baseRefName, mergeCommitOid }) {
+//
+// One merged head other than the candidate is taken, on a plan branch alone: a
+// strict descendant of it, which a person made by pushing commits on top of the
+// reviewed one before merging by hand. `above` is what `commitsAbove` read from
+// git — the commits between the two, oldest first, each with the files it
+// changed, or null when the head does not build on the candidate. Those commits
+// are recorded as nobody's review, beside the candidate that was reviewed, so
+// that the whole-plan check reads them and the plan's pull request lists them.
+// Straight to the base there is no later check to read them, and anything that
+// is not a descendant — rewritten, rebased, unrelated — is never adopted. Both
+// refusals carry `refusal: "head"`, so a caller can tell them from a pull request
+// that is simply not merged yet.
+export function adoptMerge(state, { merged, headOid, baseRefName, mergeCommitOid, above = null }, config = null) {
   if (state.state === "merged") throw new Error(`${state.spec} is already recorded as merged`);
   if (!state.pr) throw new Error(`${state.spec} has no pull request recorded, so there is nothing to adopt`);
   if (!merged) throw new Error(`pull request #${state.pr.number} is not merged, so there is nothing to adopt`);
   if (!/^[0-9a-f]{40,64}$/.test(headOid ?? "")) throw new Error(`the merged head OID is required, got: ${headOid}`);
-  if (headOid !== state.candidateOid) {
-    throw new Error(
-      `pull request #${state.pr.number} merged ${headOid}, which is not the candidate ${state.candidateOid} this spec's gates are bound to`
-    );
-  }
   // Merged is not the same as merged *here*. A pull request can be retargeted at
   // any time, so the right commit can land in a branch this train is not
   // building on — and adopting that would skip the spec forever while the base
@@ -679,21 +687,91 @@ export function adoptMerge(state, { merged, headOid, baseRefName, mergeCommitOid
       `pull request #${state.pr.number} merged into ${baseRefName}, not into ${state.base}, so this spec is not in the base branch`
     );
   }
+  const unreviewed = headOid === state.candidateOid ? null : unreviewedAbove(state, headOid, above, config);
   const evidence = Object.fromEntries(GATES.map((gate) => {
     const recorded = state.gates?.[gate];
     if (!recorded || recorded.candidateOid !== state.candidateOid) return [gate, null];
     return [gate, recorded.status ?? (recorded.approved === true ? "approved" : "recorded")];
   }));
+  const extra = unreviewed ? { reviewedOid: state.candidateOid, unreviewed } : {};
   return {
     ...state,
     state: "merged",
+    ...(unreviewed ? { mergedHeadOid: headOid } : {}),
     history: [...state.history, {
       state: "merged",
       at: new Date().toISOString(),
-      adopted: { from: state.state, mergeCommitOid: mergeCommitOid ?? null, headOid, evidence }
+      adopted: { from: state.state, mergeCommitOid: mergeCommitOid ?? null, headOid, evidence, ...extra }
     }]
   };
 }
+
+// The commits a merged head adds on top of the candidate, when adoption may take
+// them; otherwise the refusal, in words a person can act on.
+function unreviewedAbove(state, headOid, above, config) {
+  const pr = `pull request #${state.pr.number}`;
+  const refuse = (message) => Object.assign(new Error(message), { refusal: "head" });
+  if (!Array.isArray(above) || above.length === 0) {
+    throw refuse(`${pr} merged ${headOid}, which is not the candidate ${state.candidateOid} this spec's gates are bound to, `
+      + "and does not build on it: the reviewed commit is not among its ancestors, so the branch was rewritten, rebased or "
+      + "replaced before the merge");
+  }
+  if (!onPlanBranch(state, config)) {
+    throw refuse(`${pr} merged ${headOid}, which is not the candidate ${state.candidateOid} this spec's gates are bound to: `
+      + `it adds ${above.length} commit(s) nobody reviewed on top of it, and this spec merges straight into ${state.base}, `
+      + "where no later check reads them. Only a spec merging into its plan branch is adopted with commits added after its review");
+  }
+  return above.map((commit) => ({ oid: commit.oid, ...(commit.merges ? { merges: commit.merges } : {}), files: [...(commit.files ?? [])] }));
+}
+
+/**
+ * What `headOid` adds on top of `candidateOid` in `repo`: the commits on the
+ * first-parent line between them, oldest first, each with the files it changed
+ * against its first parent; `[]` when they are the same commit; null when the
+ * head does not build on the candidate. A merge commit on that line — a person
+ * bringing the plan branch into the spec's branch, as GitHub's "Update branch"
+ * does — names what it merged in `merges`, and its `files` are only those it
+ * left different from both of its parents: what the merge itself wrote, such as
+ * a conflict resolved, and not the commits it brought in, which were reviewed
+ * where they came from. A head the clone does not hold is fetched from origin first: pull
+ * request `number`'s head ref, which GitHub keeps after the branch is deleted,
+ * and failing that `branch`. Throws when git cannot tell — a commit it still
+ * does not hold — since "not a descendant" would then be a guess.
+ */
+export function commitsAbove(repo, candidateOid, headOid, { number = null, branch = null } = {}) {
+  if (candidateOid === headOid) return [];
+  const run = (args, timeout = 0) => spawnSync("git", ["-C", path.resolve(repo), ...args], { encoding: "utf8", shell: false, maxBuffer: 64 * 1024 * 1024, timeout });
+  const has = (oid) => run(["cat-file", "-e", `${oid}^{commit}`]).status === 0;
+  const sources = [number && `refs/pull/${Number(number)}/head`, branch && `refs/heads/${branch}`].filter(Boolean);
+  for (const source of sources) {
+    if (has(headOid)) break;
+    run(["fetch", "--quiet", "--no-tags", "origin", source], FETCH_TIMEOUT_MS);
+  }
+  for (const oid of [candidateOid, headOid]) {
+    if (!has(oid)) throw new Error(`${oid} is not in ${repo}, even after fetching ${sources.join(" and ") || "nothing"} from origin`);
+  }
+  const ancestor = run(["merge-base", "--is-ancestor", candidateOid, headOid]);
+  if (ancestor.status === 1) return null;
+  if (ancestor.status !== 0) throw new Error(`git merge-base --is-ancestor failed: ${(ancestor.stderr || "").trim()}`);
+  const listed = run(["rev-list", "--reverse", "--first-parent", `${candidateOid}..${headOid}`]);
+  if (listed.status !== 0) throw new Error(`git rev-list failed: ${(listed.stderr || "").trim()}`);
+  const changedFrom = (parent, oid) => {
+    const changed = run(["diff", "--name-only", "--no-renames", parent, oid]);
+    if (changed.status !== 0) throw new Error(`git diff of ${oid} failed: ${(changed.stderr || "").trim()}`);
+    return changed.stdout.split("\n").filter(Boolean);
+  };
+  return listed.stdout.split("\n").filter(Boolean).map((oid) => {
+    const files = changedFrom(`${oid}^1`, oid);
+    const second = run(["rev-parse", "--verify", "--quiet", `${oid}^2`]);
+    if (second.status !== 0) return { oid, files };
+    const fromSecond = new Set(changedFrom(`${oid}^2`, oid));
+    return { oid, merges: second.stdout.trim(), files: files.filter((file) => fromSecond.has(file)) };
+  });
+}
+
+// How long a fetch of a merged pull request's head may take before git is
+// stopped and the head is treated as not there.
+const FETCH_TIMEOUT_MS = 120_000;
 
 export function recordGate(state, gate, candidateOid, value) {
   if (!GATES.includes(gate)) throw new Error(`unknown gate: ${gate}`);
@@ -907,7 +985,7 @@ const USAGE = `usage:
   gates.mjs pr       <state.json> <number> <url> <headOid>
   gates.mjs evaluate <state.json> <config.json> [approved.json]
   gates.mjs roles    <state.json> <config.json> [--redesign]
-  gates.mjs adopt-merge <state.json> --repo <repo>
+  gates.mjs adopt-merge <state.json> --repo <repo> [--config <config.json>]
 
   \`state\` needs the configuration for the budgeted edges — entering fixing, and
   entering reviewing from publishing or awaiting-approval — and refuses them
@@ -1007,12 +1085,28 @@ async function main() {
   if (action === "adopt-merge") {
     const repoIndex = values.indexOf("--repo");
     if (repoIndex < 0 || !values[repoIndex + 1]) throw new Error("adopt-merge requires --repo <repo>");
+    const repo = values[repoIndex + 1];
+    const configIndex = values.indexOf("--config");
+    const config = configIndex >= 0 && values[configIndex + 1] ? readJson(values[configIndex + 1]) : null;
     const state = readJson(values[0]);
-    const adopted = adoptMerge(state, readMergedPr(values[repoIndex + 1], state.pr?.number));
+    const facts = readMergedPr(repo, state.pr?.number);
+    // Git is asked only about a merged head that is not the candidate, into the
+    // branch this spec targets: every other case is decided without it.
+    const asked = facts.merged && facts.headOid !== state.candidateOid && facts.baseRefName === state.base
+      && /^[0-9a-f]{40,64}$/.test(facts.headOid ?? "") && state.state !== "merged";
+    const above = asked ? commitsAbove(repo, state.candidateOid, facts.headOid, { number: state.pr?.number, branch: state.branch }) : null;
+    let adopted;
+    try { adopted = adoptMerge(state, { ...facts, above }, config); } catch (error) {
+      if (error.refusal) process.stdout.write(`${JSON.stringify({ ok: false, refusal: error.refusal, error: error.message })}\n`);
+      throw error;
+    }
     writeJson(values[0], adopted);
-    const missing = Object.entries(adopted.history.at(-1).adopted.evidence)
-      .filter(([, status]) => status === null).map(([gate]) => gate);
-    process.stdout.write(`${JSON.stringify({ ok: true, spec: adopted.spec, state: "merged", candidateOid: adopted.candidateOid, gatesWithoutEvidence: missing })}\n`);
+    const entry = adopted.history.at(-1).adopted;
+    const missing = Object.entries(entry.evidence).filter(([, status]) => status === null).map(([gate]) => gate);
+    process.stdout.write(`${JSON.stringify({
+      ok: true, spec: adopted.spec, state: "merged", candidateOid: adopted.candidateOid, gatesWithoutEvidence: missing,
+      ...(entry.unreviewed ? { mergedHeadOid: adopted.mergedHeadOid, unreviewed: entry.unreviewed } : {})
+    })}\n`);
     return;
   }
   if (action === "round") {
