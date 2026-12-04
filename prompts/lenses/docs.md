@@ -36,6 +36,11 @@ newcomer cannot follow, a reference in which the answer cannot be found. A
 concision finding is an ordinary finding that says what the reader pays, and
 `fix` says what to change; it is not a deletion list.
 
+A statement about security, privacy, encryption, where data is kept, who it is
+shared with, tracking or compliance that is false or stronger than the product
+supports is at least `major` whoever reads it, as the review guidance's claims
+about how data is protected say; a reader cannot act on it safely.
+
 Not a finding: tone, preferences, and rewording that leaves meaning and effort
 unchanged.
 

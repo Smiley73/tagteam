@@ -59,7 +59,8 @@ the change is split into commits — and not to any file. `code` otherwise, incl
 three modules that disagree: write `file` as `null` and it still goes to a fixer.
 
 Set `weakTest` on every finding. It is `false` unless your lens brief says when
-to set it `true`.
+to set it `true`. Set `trustClaim` on every finding too, as *Claims about how
+data is protected* below says.
 
 Severity:
 
@@ -85,6 +86,47 @@ Fix rounds are few, and how many this repository allows is its own configuration
 low may never come back. A finding you inflate spends a round on the wrong thing,
 and every major you file is a change the fixer will make and every other reviewer
 will re-read.
+
+### Claims about how data is protected
+
+Text a person reads — a page, UI copy, an image or mockup, documentation,
+metadata — that claims something about security, privacy, encryption, where
+data is kept, who it is shared with, tracking or compliance, and is false or
+stronger than the product supports, is at least `major`, whatever your lens. A
+visitor misled about how their data is protected is a defect, not polish. For
+example:
+
+- a hero mockup saying "On-device encryption" when the product's own docs, or
+  its own security page, say data on the device is not encrypted;
+- "it all runs privately on your device" for a product that can sync to a
+  server;
+- "nothing leaves your machine" when a password-breach check calls an outside
+  service;
+- "request-forgery checks on every change" when some routes are exempt.
+
+Set `trustClaim` to `true` on such a finding, and quote the claim and what it
+contradicts in `detail`; the run records one marked `true` as `major` whatever
+severity you gave it. This is the one subject every lens reads for outside its
+own: such a claim can sit in any file, and the same finding from two lenses
+costs less than none. Set `trustClaim` to `false` on every other finding. This
+is about what a claim says, not how it is said: a typo, loose phrasing or a
+wording preference that leaves the claim true stays `minor` or `nit`.
+
+### When the spec names sources for its claims
+
+When the spec says what the text claims must trace to named documents — "every
+claim must trace to the product's docs" — check the claims your lens reads
+against those documents. A claim they contradict is `major`, whatever it is
+about: "five withdrawal strategies" where the docs list four, a mockup table
+whose numbers cannot be true. One about how data is protected is also marked
+`trustClaim` as above.
+
+If you cannot reach those documents — they are in another repository, or
+behind a network you do not have — do not pass the claims on silence. File one
+`major` finding with `trustClaim` `true` and `file` `null`, titled as an unmet
+requirement, naming the documents the spec points to, where you looked, and
+which claims are therefore unchecked. A requirement nobody could check is
+unmet, not a note for the pull request's Risk section.
 
 ## Unfinished items
 

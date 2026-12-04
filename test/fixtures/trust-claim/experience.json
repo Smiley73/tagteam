@@ -1,0 +1,19 @@
+{
+  "lens": "experience",
+  "candidate": "CANDIDATE",
+  "summary": "Read the landing page's hero and its mockups.",
+  "findings": [
+    {
+      "severity": "minor",
+      "scope": "code",
+      "file": "src/components/Hero.astro",
+      "line": 42,
+      "title": "Hero mockup claims \"On-device encryption\"",
+      "detail": "The mockup's feature card reads \"On-device encryption\", but docs/security.md and the site's own Security page say data stored on the device is not encrypted. Every visitor reading the hero is told their data is protected in a way it is not.",
+      "fix": "Remove the card, or replace it with a claim the docs support.",
+      "weakTest": false,
+      "trustClaim": true
+    }
+  ],
+  "rulings": []
+}

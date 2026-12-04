@@ -161,19 +161,46 @@ export function roundDirectoryFor(dir, round, option = "--dir") {
 const WEAK_TEST_LENS = "code-quality";
 
 /**
- * A findings file whose findings omit `weakTest`, read as every one of them
- * saying no, before it is validated. The schema requires the mark so that
- * Codex's strict output answers it, but an in-flight round or a reviewer that
- * forgets it must not cost a re-dispatch: no can never raise a finding.
+ * A findings file whose findings omit `weakTest` or `trustClaim`, read as every
+ * one of them saying no, before it is validated. The schema requires both marks
+ * so that Codex's strict output answers them, but an in-flight round or a
+ * reviewer that forgets one must not cost a re-dispatch: no can never raise a
+ * finding.
  */
-export function fillWeakTest(parsed) {
+export function fillMarks(parsed) {
   if (!Array.isArray(parsed?.findings)) return parsed;
   return {
     ...parsed,
-    findings: parsed.findings.map((finding) => (
-      finding && typeof finding === "object" && !Object.hasOwn(finding, "weakTest") ? { ...finding, weakTest: false } : finding
-    ))
+    findings: parsed.findings.map((finding) => {
+      if (!finding || typeof finding !== "object") return finding;
+      return {
+        ...finding,
+        ...(Object.hasOwn(finding, "weakTest") ? {} : { weakTest: false }),
+        ...(Object.hasOwn(finding, "trustClaim") ? {} : { trustClaim: false })
+      };
+    })
   };
+}
+
+/**
+ * A finding as it is recorded with its `trustClaim` mark read: kept only when
+ * it is yes, and a `minor` or `nit` marked yes raised to `major`, with the
+ * severity it was given kept as `raisedFrom`.
+ *
+ * A claim in text a person reads about how their data is protected — where it
+ * is kept, whether it is encrypted, who sees it — that is false or stronger
+ * than the product supports misleads every reader about something they act on.
+ * Left to each lens's own sense of severity, one such claim was rated minor,
+ * never reached a fixer and shipped under Risk. Any lens may mark one, so the
+ * floor is applied here, once, whatever lens raised it; the shared review
+ * guidance says when to mark it.
+ */
+export function recordTrustClaim(finding) {
+  const { trustClaim, ...rest } = finding;
+  if (trustClaim !== true) return rest;
+  return GATING.has(rest.severity)
+    ? { ...rest, trustClaim: true }
+    : { ...rest, severity: "major", raisedFrom: rest.severity, trustClaim: true };
 }
 
 /**
@@ -243,7 +270,7 @@ export function collect({ dir, candidate, expect, schemaPath, round, items = nul
     let wasFilled;
     try {
       ({ parsed, filled: wasFilled } = fillRulings(JSON.parse(fs.readFileSync(file, "utf8"))));
-      parsed = fillWeakTest(parsed);
+      parsed = fillMarks(parsed);
     } catch (error) {
       missing.push({ lens, file, reason: fs.existsSync(file) ? `unreadable (${error.message})` : "no file was written" });
       continue;
@@ -273,7 +300,7 @@ export function collect({ dir, candidate, expect, schemaPath, round, items = nul
     readers.push({ reader: lens, bound: bindRulings(parsed.rulings, ids) });
     parsed.findings.forEach((finding, index) => {
       findings.push({
-        ...recordWeakTest(finding, lens), id: findingId(round, lens, index), lens, file: finding.file, source: file,
+        ...recordTrustClaim(recordWeakTest(finding, lens)), id: findingId(round, lens, index), lens, file: finding.file, source: file,
         ...(isDeletion(finding, lens, deletionLens) ? { deletion: true } : {})
       });
     });

@@ -447,6 +447,20 @@ test("every brief that writes findings names the `weakTest` mark, and the code-q
   assert.match(lens, /Set `weakTest` to `true` on a finding that names an existing test/, "the code-quality lens no longer says when weakTest is yes");
 });
 
+test("every brief that writes findings names the `trustClaim` mark with an example, and the whole-plan reviewer holds the same rule", () => {
+  for (const file of ["prompts/review.md", "prompts/codex/review.md", "prompts/code-adversary.md"]) {
+    const text = read(...file.split("/")).replace(/\s+/g, " ");
+    assert.match(text, /`trustClaim` to `true`/, `${file} no longer says when trustClaim is yes`);
+    assert.match(text, /at least `major`/, `${file} no longer puts a data-protection overclaim at major or above`);
+    assert.match(text, /On-device encryption/, `${file} no longer gives the example`);
+    assert.match(text, /unmet requirement/, `${file} no longer says unreachable source documents are an unmet requirement`);
+    assert.match(text, /stays `minor` or `nit`/, `${file} no longer keeps a wording nit minor`);
+  }
+  const wholePlan = read("prompts", "whole-plan.md").replace(/\s+/g, " ");
+  assert.match(wholePlan, /`trustClaim` set to `true`/, "the whole-plan reviewer no longer holds the claims rule");
+  assert.match(wholePlan, /is not clean/, "the whole-plan reviewer no longer says such a plan is not clean");
+});
+
 test("the ship command names both limits its loops are bounded by, and asserts no single round", () => {
   const ship = read("commands", "ship.md");
   assert.match(ship, /fixRounds/);

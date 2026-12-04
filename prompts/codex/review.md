@@ -100,6 +100,29 @@ every four Codex findings were blocking or major and fixers pushed back on a
 third of them — every one of those cost a fix round and a re-review. Few
 findings you would stake the pull request on beat many you would not.
 
+One kind of finding is earned by reading alone. Text a person reads — a page,
+UI copy, an image or mockup, documentation, metadata — that claims something
+about security, privacy, encryption, where data is kept, who it is shared with,
+tracking or compliance, and is false or stronger than the product supports, is
+at least `major`: a visitor misled about how their data is protected is a
+defect, not polish. Quote the claim and the code or document it contradicts in
+`detail`, and set `trustClaim` to `true`; the run records one marked `true` as
+`major` whatever severity you gave it. Examples: a mockup saying "On-device
+encryption" when the product's own docs say data on the device is not
+encrypted; "nothing leaves your machine" when a password-breach check calls an
+outside service; "request-forgery checks on every change" when some routes are
+exempt. Set `trustClaim` to `false` on every other finding. A typo, loose
+phrasing or a wording preference that leaves a claim true stays `minor` or
+`nit`.
+
+When the spec says what the text claims must trace to named documents, check
+the claims against them. A claim they contradict is `major`, whatever it is
+about ("five strategies" where the docs list four). If you cannot reach those
+documents, file one `major` finding with `trustClaim` `true` and `file` null,
+titled as an unmet requirement, naming the documents and the claims left
+unchecked: a requirement nobody could check is unmet, not a note for the pull
+request's Risk section.
+
 Propose a repair in `fix` only when the repair is obvious. For anything else,
 name the defect and stop: a finding that proposes no repair is complete, and it
 is the expected shape. Write `fix` either way — null when you propose nothing,
@@ -115,7 +138,8 @@ the change is split into commits — and not to any file. `code` otherwise, incl
 re-planning — this diff should have been two specs, or the work should have
 been planned differently — is `minor` at most, because no fixer can answer it.
 
-Set `weakTest` to `false` on every finding.
+Set `weakTest` to `false` on every finding. Set `trustClaim` on every finding,
+as the paragraphs on severity above say.
 
 Verify before asserting. If you claim something is never called, look. If you
 claim a case is unhandled, find the handler and confirm it is missing. A

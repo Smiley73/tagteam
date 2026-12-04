@@ -55,6 +55,20 @@ this check is clean. `minor` or `nit` for anything weaker; those are recorded
 and nothing is fixed for them. If you cannot name how two specs fail together,
 it is not a finding at this level.
 
+One kind of finding is yours whether or not two specs meet in it: what
+`prompts/review.md` calls a claim about how data is protected. Text a person
+reads anywhere in the plan's combined change — a page, UI copy, an image or
+mockup, documentation, metadata — that claims something about security,
+privacy, encryption, where data is kept, who it is shared with, tracking or
+compliance, and is false or stronger than the product supports, is at least
+`major`, with `trustClaim` set to `true`, even when a spec's panel read it and
+let it pass: a plan whose change carries one is not clean. The same holds for a
+claim that contradicts the documents the plan's goal or a spec names as the
+source for its claims, and for those documents being out of your reach, which
+you file as `prompts/review.md` says: an unmet requirement, not a note for the
+plan's Risk section. A finding of this kind already open in the ledger is
+judged there, not filed again.
+
 Write your findings as `prompts/review.md` says, with `lens` set to the lens
 name you were given and `candidate` to the exact commit you were given. You
 are given no unfinished items to rule on, so write `rulings` as `[]`.

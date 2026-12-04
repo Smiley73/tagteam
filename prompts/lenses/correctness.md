@@ -12,5 +12,9 @@ Read the callers. Half of what is wrong in a diff is only visible from what
 calls it — a signature that changed, a return value that grew a new shape, a
 contract that used to hold.
 
+When the spec names documents its claims must trace to, a statement the change
+makes that they contradict is wrong in the same way, as the review guidance's
+section on named sources says.
+
 Not yours: style, naming, test coverage as such, performance, security. Another
 lens has each of those.

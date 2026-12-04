@@ -20,5 +20,9 @@ to satisfy. Stale documentation is worse than none, so a wrong statement
 outranks a missing one — a change that only touches internals usually needs
 no documentation at all, so say nothing rather than asking for prose.
 
+A stale or overreaching sentence about how data is protected — encryption,
+where data is kept, who it is shared with — is at least `major`, as the review
+guidance says, however it came to be wrong.
+
 Not yours: correctness, tests, security, formatting a linter already
 enforces.
