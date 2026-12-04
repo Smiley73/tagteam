@@ -89,6 +89,22 @@ test("signed in is a read of the user", () => {
   assert.equal(refused.stderr, "gh: Bad credentials (HTTP 401)");
 });
 
+test("a token GitHub refuses the user read to (an App or Actions token) is signed in when it can read the repository", () => {
+  const rec = recorder((method, endpoint) => (endpoint === "user" ? { status: 1, stderr: "gh: Resource not accessible by integration (HTTP 403)" } : { full_name: REPO }));
+  assert.equal(client(rec).signedIn().status, 0);
+  assert.deepEqual(rec.gh().map((args) => args[3]), ["user", `repos/${REPO}`]);
+  const bad = recorder(() => ({ status: 1, stderr: "gh: Bad credentials (HTTP 401)" }));
+  assert.equal(client(bad).signedIn().status, 1);
+  assert.equal(bad.gh().length, 1, "a 401 was retried as if it were a 403");
+});
+
+test("each client asks its own origin: a test's stand-in spawn is never answered from another's", () => {
+  client(recorder(() => ({}), { remote: "git@github.com:first/one.git" })).read("repos/{owner}/{repo}");
+  const second = recorder(() => ({}), { remote: "https://github.com/second/two" });
+  client(second).read("repos/{owner}/{repo}");
+  assert.equal(second.gh()[0][3], "repos/second/two");
+});
+
 test("a REST pull request maps to the fields gh pr view printed", () => {
   assert.deepEqual(prFromRest(pull()), {
     number: 4, url: `https://github.com/${REPO}/pull/4`, title: "A title", body: "A body", state: "OPEN", mergedAt: null,

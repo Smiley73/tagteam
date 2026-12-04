@@ -597,7 +597,7 @@ recorded tip and never through a pull request, because what the verify commands
 and the panel judged is that one two-parent commit: a pull request would land a
 squash of it, which is a different commit nobody reviewed, and would lose the
 second parent that keeps the base's history in the plan branch's. The merge in
-the worktree is local and is not a pull request merge, so `--match-head-commit`
+the worktree is local and is not a pull request merge, so the merge's `sha`
 does not apply to it. The plan branch is checked against the record immediately
 before the push, so a branch someone moved, rewound or deleted is the stop above
 rather than something a fast-forward goes over; a push refused all the same is
@@ -776,7 +776,7 @@ git -C "$R" cat-file blob <commit>:<file>                                 # read
 
 **Never:** amend, interactive-rebase, `push --force` without a lease,
 `reset --hard` over committed work, commit or check out in the primary checkout,
-merge without `--match-head-commit`, delete a branch inside a merge command,
+merge without the reviewed `sha`, delete a branch inside a merge command,
 `worktree remove --force`, or `git rev-parse HEAD` to learn the reviewed commit
 (it is in `state.json`, and after every fix round HEAD is a different commit).
 

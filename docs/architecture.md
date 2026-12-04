@@ -67,7 +67,7 @@ does not.
   while it runs, and tagteam deletes nothing there.
 - Every gate binds to one commit; a new commit clears all of them, and every fix
   round makes one.
-- Merges use `--match-head-commit`, so what merges is the commit that was
+- Merges name the reviewed commit (`sha` on GitHub's merge request), so what merges is the commit that was
   reviewed. When the base branch has moved since the review, the merge is not
   taken on trust: the reviewed change is checked against the base as it now
   stands — it has to merge cleanly, land as the same change, and pass this

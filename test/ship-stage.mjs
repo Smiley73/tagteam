@@ -320,6 +320,7 @@ if (method === "GET" && endpoint === "repos/{owner}/{repo}/pulls") {
   print(rest(pull));
 } else if (method === "PUT" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)\\/merge$/.exec(endpoint))) {
   const pull = byNumber(match[1]);
+  if (pull.state !== "OPEN") die("gh stub: Pull Request is not mergeable (HTTP 405)");
   const head = headOf(pull);
   if (fields.sha && fields.sha !== head) die("gh stub: Head branch was modified. Review and try the merge again. (HTTP 409)");
   // GH_STUB_UNDER_MERGE: a commit pushed to the base after the ship last looked

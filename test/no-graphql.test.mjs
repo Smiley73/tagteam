@@ -42,10 +42,11 @@ test("no script calls GitHub through GraphQL: no gh pr, gh auth or gh run, and n
   assert.deepEqual(files.flatMap(offences), []);
 });
 
-test("no command, skill, agent brief, prompt, workflow or hook tells an agent to run one either", () => {
-  const files = ["commands", "skills", "agents", "prompts", "workflows", "hooks"]
+test("no command, skill, agent brief, prompt, workflow, hook or doc tells an agent to run one either", () => {
+  const files = ["commands", "skills", "agents", "prompts", "workflows", "hooks", "docs"]
     .filter((dir) => fs.existsSync(path.join(ROOT, dir)))
-    .flatMap((dir) => filesUnder(dir, [".md", ".mjs", ".js", ".json", ".sh"]));
+    .flatMap((dir) => filesUnder(dir, [".md", ".mjs", ".js", ".json", ".sh"]))
+    .concat(["README.md", "CONTRIBUTING.md"]);
   assert.ok(files.length > 0);
   assert.deepEqual(files.flatMap(offences), []);
 });

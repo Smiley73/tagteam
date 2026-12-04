@@ -117,13 +117,14 @@ export function github(cwd, { spawn = spawnSync, env = process.env } = {}) {
       const parts = String(env.GH_REPO).split("/").filter(Boolean);
       return parts.length >= 2 ? { slug: parts.slice(-2).join("/") } : { error: `GH_REPO is ${env.GH_REPO}, which names no owner and repository` };
     }
-    if (slugs.has(cwd)) return slugs.get(cwd);
+    const cached = spawn === spawnSync;
+    if (cached && slugs.has(cwd)) return slugs.get(cwd);
     const remote = spawn("git", ["-C", cwd, "remote", "get-url", "origin"], { encoding: "utf8", shell: false });
     const url = remote.status === 0 ? String(remote.stdout).trim() : "";
     const found = parseRemote(url);
     const answer = found ? { slug: found }
       : { error: url ? `origin's URL ${url} names no GitHub owner and repository` : `this checkout has no origin remote: ${String(remote.stderr ?? "").trim()}` };
-    if (found) slugs.set(cwd, answer);
+    if (found && cached) slugs.set(cwd, answer);
     return answer;
   };
 
@@ -192,7 +193,13 @@ export function github(cwd, { spawn = spawnSync, env = process.env } = {}) {
 
   const rerunFailedJobs = (runId) => api("POST", `repos/{owner}/{repo}/actions/runs/${runId}/rerun-failed-jobs`);
 
-  const signedIn = () => api("GET", "user");
+  // A read of the signed-in user. A GitHub App or Actions token is refused
+  // there (403) yet works on the repository, so that read decides instead.
+  const signedIn = () => {
+    const user = api("GET", "user");
+    if (user.status === 0 || !/\(HTTP 403\)/.test(user.stderr)) return user;
+    return api("GET", "repos/{owner}/{repo}");
+  };
 
   // A read-only document, or the first line of why there is none.
   function read(endpoint) {

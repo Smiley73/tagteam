@@ -83,7 +83,7 @@ export async function mergeSpec(statePath, { repo, configPath, approvedPath, dry
     );
   }
 
-  // --match-head-commit pins what is merged; it says nothing about what it is
+  // The merge's `sha` pins what is merged; it says nothing about what it is
   // merged *into*. A base that moved since the review — an earlier spec landing,
   // or a push from outside — means the result is a combination nobody looked at,
   // unless something looked at that combination: the landing record below is a
