@@ -553,6 +553,21 @@ test("a security or privacy overclaim in copy is collected as major and sent to 
   assert.match(result.stdout, /1 major, 1 minor/);
 });
 
+test("an overclaim the economy lens filed as a minor deletion is a major finding for the fixer, not a declinable deletion", () => {
+  const target = dir({
+    "economy.json": lensFile("economy", [
+      finding({ severity: "minor", title: "remove the On-device encryption card", fix: "delete the card", trustClaim: true }),
+      finding({ severity: "minor", title: "unused helper", fix: "delete it" })
+    ])
+  });
+  const result = collect({ dir: target, candidate: OID, expect: ["economy"], schemaPath: FINDINGS_SCHEMA, round: 1, deletionLens: "economy" });
+  const byTitle = Object.fromEntries(result.findings.map((entry) => [entry.title, entry]));
+  assert.equal(byTitle["remove the On-device encryption card"].severity, "major");
+  assert.equal(Object.hasOwn(byTitle["remove the On-device encryption card"], "deletion"), false);
+  assert.equal(byTitle["unused helper"].deletion, true);
+  assert.deepEqual(result.open.map((entry) => entry.title), ["remove the On-device encryption card"]);
+});
+
 test("a trustClaim mark raises a nit too, leaves a gating finding's severity alone, and a file without the mark reads it as no", () => {
   const target = dir({
     "security.json": lensFile("security", [

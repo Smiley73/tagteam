@@ -299,9 +299,12 @@ export function collect({ dir, candidate, expect, schemaPath, round, items = nul
     if (wasFilled) filled.push({ lens, field: "rulings" });
     readers.push({ reader: lens, bound: bindRulings(parsed.rulings, ids) });
     parsed.findings.forEach((finding, index) => {
+      // Decided on the finding as recorded: an overclaim the economy lens filed
+      // as a minor deletion is major once recorded, and a fixer may not decline it.
+      const recorded = recordTrustClaim(recordWeakTest(finding, lens));
       findings.push({
-        ...recordTrustClaim(recordWeakTest(finding, lens)), id: findingId(round, lens, index), lens, file: finding.file, source: file,
-        ...(isDeletion(finding, lens, deletionLens) ? { deletion: true } : {})
+        ...recorded, id: findingId(round, lens, index), lens, file: finding.file, source: file,
+        ...(isDeletion(recorded, lens, deletionLens) ? { deletion: true } : {})
       });
     });
   }

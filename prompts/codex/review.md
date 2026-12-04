@@ -117,11 +117,12 @@ phrasing or a wording preference that leaves a claim true stays `minor` or
 
 When the spec says what the text claims must trace to named documents, check
 the claims against them. A claim they contradict is `major`, whatever it is
-about ("five strategies" where the docs list four). If you cannot reach those
-documents, file one `major` finding with `trustClaim` `true` and `file` null,
-titled as an unmet requirement, naming the documents and the claims left
-unchecked: a requirement nobody could check is unmet, not a note for the pull
-request's Risk section.
+about ("five strategies" where the docs list four), and marked `trustClaim`
+too. If you cannot reach those documents, file one `major` finding with
+`trustClaim` `true` and `file` null, titled as an unmet requirement, naming the
+documents and the claims left unchecked: a requirement nobody could check is
+unmet, not a note for the pull request's Risk section. Give any of these
+`scope` `code` when the text is in a file of the change.
 
 Propose a repair in `fix` only when the repair is obvious. For anything else,
 name the defect and stop: a finding that proposes no repair is complete, and it

@@ -22,7 +22,8 @@ else, and shipping will refuse to count it.
 
 ## Your lens, and only your lens
 
-Read the lens brief you were pointed at and stay inside it. Every other lens has
+Read the lens brief you were pointed at and stay inside it, with the one
+exception *Claims about how data is protected* below names. Every other lens has
 its own reviewer running right now. A finding outside yours arrives twice, or —
 worse — arrives only from you and reads as the lens that owns it having found
 nothing.
@@ -110,7 +111,11 @@ severity you gave it. This is the one subject every lens reads for outside its
 own: such a claim can sit in any file, and the same finding from two lenses
 costs less than none. Set `trustClaim` to `false` on every other finding. This
 is about what a claim says, not how it is said: a typo, loose phrasing or a
-wording preference that leaves the claim true stays `minor` or `nit`.
+wording preference that leaves the claim true stays `minor` or `nit`. Give such
+a finding `scope` `code` whenever the text is in a file of the change, metadata
+included, so it goes to a fixer; `pull-request` only for a claim in the pull
+request's own description. Marked, either kind waits for a person rather than
+merging unasked with the finding open.
 
 ### When the spec names sources for its claims
 
@@ -118,15 +123,17 @@ When the spec says what the text claims must trace to named documents — "every
 claim must trace to the product's docs" — check the claims your lens reads
 against those documents. A claim they contradict is `major`, whatever it is
 about: "five withdrawal strategies" where the docs list four, a mockup table
-whose numbers cannot be true. One about how data is protected is also marked
-`trustClaim` as above.
+whose numbers cannot be true. Mark it `trustClaim` too, so the run holds it at
+`major` like the claims above.
 
 If you cannot reach those documents — they are in another repository, or
 behind a network you do not have — do not pass the claims on silence. File one
 `major` finding with `trustClaim` `true` and `file` `null`, titled as an unmet
 requirement, naming the documents the spec points to, where you looked, and
 which claims are therefore unchecked. A requirement nobody could check is
-unmet, not a note for the pull request's Risk section.
+unmet, not a note for the pull request's Risk section. It is not a re-planning
+finding either: a person answers it by giving the run the documents or by
+checking the claims, and until then it holds the change for them.
 
 ## Unfinished items
 

@@ -66,7 +66,7 @@
           },
           "trustClaim": {
             "type": "boolean",
-            "description": "Yes when the finding is that text a person reads (copy, UI, an image or mockup, documentation, metadata) claims something about security, privacy, encryption, where data is kept, who it is shared with, tracking or compliance that is false or stronger than the product supports, or that such claims could not be checked against the sources the spec names. A finding marked yes is recorded as at least major, whatever severity it was given. No otherwise."
+            "description": "Yes when the finding is that text a person reads (copy, UI, an image or mockup, documentation, metadata) claims something about security, privacy, encryption, where data is kept, who it is shared with, tracking or compliance that is false or stronger than the product supports; that a claim contradicts the documents the spec says its claims must trace to; or that those documents could not be reached to check the claims. A finding marked yes is recorded as at least major, whatever severity it was given, and never merges with nobody asked while it is open. No otherwise."
           }
         }
       }

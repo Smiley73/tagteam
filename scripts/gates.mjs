@@ -788,8 +788,9 @@ const currentGate = (state, gate) =>
  * Whether `review-open` lifts from this state's verdict: on the plan branch, and
  * there alone, for a complete review that is open and holds no blocking finding,
  * and whose open findings are either about the pull request's text or the commit
- * history — which no fixer can reach, and which merge disclosed — or covered by
- * an accept of this candidate that holds under the rules below. Exported so that
+ * history — which no fixer can reach, and which merge disclosed, unless marked
+ * `trustClaim` — or covered by an accept of this candidate that holds under the
+ * rules below, which a carry never is for a `trustClaim` finding. Exported so that
  * what the driver tells a person about an accept, or does about a carry, is this
  * answer and not one of its own.
  */
@@ -798,12 +799,14 @@ export function reviewOpenLifts(state, config) {
   const open = Array.isArray(review?.open) ? review.open : [];
   if (!onPlanBranch(state, config) || review?.status !== "open" || open.length === 0) return false;
   if (open.some((finding) => finding.severity === "blocking")) return false;
-  const code = open.filter((finding) => !isPullRequestFinding(finding));
+  // A `trustClaim` finding needs a person's accept even in the pull request's
+  // text, and a carry never covers one: see `carryRefusal`.
+  const code = open.filter((finding) => !isPullRequestFinding(finding) || finding.trustClaim === true);
   if (code.length === 0) return true;
   const accept = state[ACCEPT];
   return accept?.candidateOid === state.candidateOid && Array.isArray(accept.ids)
     && code.every((finding) => accept.ids.includes(finding.id))
-    && (accept.mode !== "carry" || carryHolds(state, config, accept, code));
+    && (accept.mode !== "carry" || (carryHolds(state, config, accept, code) && !code.some((finding) => finding.trustClaim === true)));
 }
 
 // What a carry needs beyond an accept, since no person looked: carrying on, no

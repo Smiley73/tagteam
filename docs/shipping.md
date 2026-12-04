@@ -110,9 +110,12 @@ encryption, where data is kept, who it is shared with, tracking or compliance
 than the product supports. Whichever reviewer raises it, the adversary and the
 whole-plan check included, it counts as at least major and goes to a fixer.
 When a spec says its claims must trace to named documents, reviewers check
-them and raise a contradiction as major; if no reviewer can reach those
-documents, that is raised as an unmet requirement rather than left for the pull
-request's Risk section. Ordinary wording findings stay minor.
+them and raise a contradiction as major the same way; if no reviewer can reach
+those documents, that is raised as an unmet requirement. A finding of either
+kind that is still open never merges with nobody asked: `carry` and
+`mergeWithOpenFindings` do not cover it, even when it is about the pull
+request's own text, so the spec waits for you instead of shipping it under
+Risk. Ordinary wording findings stay minor.
 
 The rounds also watch for two patterns no single round can see. One is the same
 file drawing a new blocking or major finding three or more rounds running, each

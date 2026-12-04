@@ -66,15 +66,22 @@ export function awaitedByUnmerged(unit, specs, merged) {
  * Why `finding`, open on `spec`, may not be carried, said to a person; null
  * when it may. Never off the plan branch, never inside a fix unit (unless it is
  * about the pull request or the commit history, which merge disclosed), never
- * `blocking`; and a `major` code finding only when nothing unmerged waits on the
- * spec, because a spec built on top of it would build on the defect — a rule
- * `mergeWithOpenFindings` waives.
+ * `blocking`, never one marked `trustClaim`; and a `major` code finding only when
+ * nothing unmerged waits on the spec, because a spec built on top of it would
+ * build on the defect — a rule `mergeWithOpenFindings` waives.
+ *
+ * A `trustClaim` finding says text a person reads misstates how their data is
+ * protected, or that the documents its claims must trace to could not be
+ * reached. Carried, it would merge unasked and surface only as a line under the
+ * plan's Risk, which is exactly how one such claim shipped; so it waits for a
+ * person, whatever its scope and whatever `mergeWithOpenFindings` says.
  */
 export function carryRefusal(finding, { spec, state, config, specs, merged }) {
   if (!onPlanBranch(state, config)) return "it does not merge into a plan branch";
   const disclosed = isPullRequestFinding(finding) && finding.severity !== "blocking";
   if (spec.fixUnit && !disclosed) return "a whole-plan fix never merges with a finding open";
   if (finding.severity === "blocking") return "it is blocking, and nothing blocking merges unresolved";
+  if (finding.trustClaim === true) return "it says text a person reads misstates how their data is protected, or that its claims could not be checked, and nothing like that merges unresolved";
   if (finding.severity === "major" && !isPullRequestFinding(finding) && !mergesWithOpenFindings(state, config) && awaitedByUnmerged(spec, specs, merged)) {
     return "it is a major finding in the code, and a spec not yet merged depends on this one";
   }

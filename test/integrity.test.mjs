@@ -456,6 +456,13 @@ test("every brief that writes findings names the `trustClaim` mark with an examp
     assert.match(text, /unmet requirement/, `${file} no longer says unreachable source documents are an unmet requirement`);
     assert.match(text, /stays `minor` or `nit`/, `${file} no longer keeps a wording nit minor`);
   }
+  const review = read("prompts", "review.md").replace(/\s+/g, " ");
+  assert.match(review, /trace to named documents/, "the review guidance no longer covers claims a spec traces to named documents");
+  assert.match(review, /stay inside it, with the one exception/, "the review guidance's lens rule no longer points at the exception");
+  for (const lens of ["security", "correctness", "experience", "consistency", "docs"]) {
+    const text = read("prompts", "lenses", `${lens}.md`).replace(/\s+/g, " ");
+    assert.match(text, /review guidance/, `the ${lens} lens no longer points at the review guidance's claims rule`);
+  }
   const wholePlan = read("prompts", "whole-plan.md").replace(/\s+/g, " ");
   assert.match(wholePlan, /`trustClaim` set to `true`/, "the whole-plan reviewer no longer holds the claims rule");
   assert.match(wholePlan, /is not clean/, "the whole-plan reviewer no longer says such a plan is not clean");
