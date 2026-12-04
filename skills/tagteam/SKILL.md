@@ -195,7 +195,9 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                  under ## Risk — on a plan branch each finding it would carry
                  into the plan branch open, and each failure that passed when
                  run again on the same commit                               ignored
-.tagteam/worktrees/                                                         ignored
+.tagteam/worktrees/  where versions before 0.14.14 put a ship's worktree; a
+                 ship's worktree is now outside the repository, at $W, and
+                 `start` moves an old clean one out                         ignored
 .tagteam/locks/  <plan>-<digest>.lock/, one per plan being shipped — the same
                  plan twice is refused, two plans are not; and
                  primary-git.lock, held for the moment a ship runs git in
@@ -319,7 +321,7 @@ shape and is replaced.
 | `ciWaitSec` | How long to wait for checks, counted from when one appears; 0 skips CI |
 | `ciStartWaitSec` | How long a pull request whose commit has a workflow that runs on pull requests waits for its first check to appear, 0 to 3600. A missing key reads as 120; 0 turns the start wait off. No check by then stops for a person |
 | `autoMerge` | Accepted and ignored, in either value: nothing reads it, and the validator prints a `note:` saying so. `planBranch` replaced it as the setting that lets specs merge without waiting; a spec that merges straight into `base` always waits for a person. Configure no longer writes it |
-| `worktree` | `setup[]`, `copyUntracked[]`, `setupTimeoutSec` |
+| `worktree` | `setup[]`, `copyUntracked[]`, `setupTimeoutSec`, and optionally `root`: the folder ships make their worktrees under, an absolute path or one beginning with `~/`, refused inside the repository. Missing or null is the per-user state folder: `$XDG_STATE_HOME/tagteam/worktrees` when that is set, else `~/.local/state/tagteam/worktrees` on Linux and macOS, `%LOCALAPPDATA%\tagteam\worktrees` on Windows. `$W` below is `<root>/<repository name>-<digest of its real path>/<slug>` |
 | `reviewExclude[]` | Globs summarised rather than included in the review diff |
 | `maxConcurrentCodex` | Needed only when `useCodex` is on. Concurrent Codex calls across this repository. The cap is one repository's, not one ship's, so every ship running here queues on the same slots — worth raising when several run at once |
 | `limits` | `fixRounds` (fix rounds per spec per cycle — plus one more per cycle, only when the Recurring question at the cap is answered with `redesign`), `ciRepairs` (repairs of a red pull request), each at least 1; `carried` (the most findings a plan may carry before the ship stops and asks, at least 1 — turning carrying off is `carry`'s job) and `followUps` (how many fix units the whole-plan check may build from the carried findings, at least 0; with 0 every one still real goes into the plan's pull request body). Follow-up units are counted apart from the whole-plan fix units `ciRepairs` counts |
@@ -509,13 +511,13 @@ Three things to know:
 ```bash
 git -C "$R" fetch origin --prune
 git -C "$R" rev-parse origin/<base>
-git -C "$R" worktree add --detach "$R/.tagteam/worktrees/<slug>" <baseOid>
+git -C "$R" worktree add --detach "$W" <baseOid>       # $W outside the repository; see worktree.root
 git -C "$W" switch -c "<branchPrefix><slug>/<spec-id>"
 git -C "$W" add -A && node "$P/scripts/guard-staged.mjs" "$W" "$R/.tagteam/config.json" && git -C "$W" commit -m "<message>"
 git -C "$W" diff --name-only -z <commit> <commit>  # read-only: which requested files a redesign commit changed
 git -C "$W" push -u origin "<branch>"
 git -C "$R" push origin --delete "<branch>"          # a merged spec's branch, after its merge
-git -C "$R" worktree remove "$R/.tagteam/worktrees/<slug>"
+git -C "$R" worktree remove "$W"                       # never --force; also an old "$R/.tagteam/worktrees/<slug>" when clean
 ```
 
 and, when the base branch moved under a reviewed change, the landing check's own

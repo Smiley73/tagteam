@@ -19,7 +19,7 @@ command.
 | `git -C "$R" rev-parse --show-toplevel` | yes |
 | `git --version` is 2.38 or newer | yes |
 | `git -C "$R" status --porcelain` is empty | no — warn |
-| `node "$P/scripts/sandbox-trial.mjs" "$R"` — whether Claude Code's Bash sandbox, when on, lets a ship make its worktree, commit in it and start its steps | no — report it |
+| `node "$P/scripts/sandbox-trial.mjs" "$R"` — whether Claude Code's Bash sandbox, when on, lets a ship make its worktree where ships put it (outside the repository; see `worktree.root`), commit in it and start its steps | no — report it |
 | `node "$P/scripts/codex-preflight.mjs" version` — Codex 0.153.0 or newer | yes, only when Codex is used |
 | `gh api user` (signed in) and `gh api repos/{owner}/{repo} --jq .default_branch`, run in `$R` | yes |
 | `node "$P/scripts/codex-preflight.mjs" probe` — one live Codex call in a temp directory | yes, only when Codex is used |

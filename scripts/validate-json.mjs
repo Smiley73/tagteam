@@ -10,6 +10,7 @@ import { refNameErrors } from "./lib/ref-name.mjs";
 import { REPO_LENS_DIR, RESERVED_ROLES, lensBrief, lensInventory, shippedLenses, untrackedBriefs } from "./lib/lenses.mjs";
 import { isMain } from "./lib/is-main.mjs";
 import { usesCodex } from "./lib/uses-codex.mjs";
+import { repositoryWorktreeDir } from "./lib/worktree-home.mjs";
 
 export { usesCodex };
 
@@ -550,6 +551,13 @@ export function semanticErrors(schemaName, value, { repo } = {}) {
       }
     }
   });
+
+  // Where ships put their worktrees: outside the repository, which is the point
+  // of the setting, so the same check `start` makes is made here.
+  if (typeof value.worktree?.root === "string" && repo) {
+    const { problem } = repositoryWorktreeDir(repo, value);
+    if (problem) errors.push(problem);
+  }
 
   for (const configuredPath of value.worktree?.copyUntracked ?? []) {
     let safePath;

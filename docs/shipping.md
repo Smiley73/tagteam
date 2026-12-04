@@ -21,7 +21,7 @@ answer in the session, and a new run carries on from your answer.
 title: The ship cycle, per spec
 ---
 flowchart TD
-    branch["Branch — from the base, in a dedicated worktree"]
+    branch["Branch — from the base, in a dedicated worktree outside the repository"]
     implement["Implement — one implementer, given only the spec"]
     snapshot["Commit + snapshot — the candidate commit every gate binds to"]
     verify["Verify — executable evidence, recorded as a gate"]

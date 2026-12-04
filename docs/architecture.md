@@ -74,6 +74,13 @@ does not.
   repository's verify commands there — and only a check that passes lets the
   reviewed commit merge. Nothing is ever rebased, amended or re-committed; a
   check that does not pass, and any other merge failure, stops and reports.
+- A ship's worktree is made outside the repository, under a per-user state folder
+  or `worktree.root`, so a build tool that searches parent folders for its
+  configuration (`tsconfig.json`, `.eslintrc`, `.npmrc`, `pyproject.toml` and the
+  like) finds only the worktree's own, never the primary checkout's. A root inside
+  the repository is refused. A worktree an earlier version left at
+  `.tagteam/worktrees/<slug>` is removed by the next `start`, without `--force`,
+  and made again outside; a dirty one stops the run instead.
 - A commit is only made through `git add -A && guard-staged && git commit`, which
   refuses to commit a copied ignored file.
 - Nothing reaches the base without a person: a spec that merges straight into it

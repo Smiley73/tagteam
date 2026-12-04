@@ -69,7 +69,12 @@
 // - **A read outside the working directory.** A thread opened in a directory
 //   under `.tagteam/worktrees/` read a file under `.tagteam/ships/`, a sibling
 //   outside it, with its shell in the read-only sandbox, and returned the nonce
-//   the file held (the `reads-outside-cd` capture).
+//   the file held (the `reads-outside-cd` capture). A ship's worktree now sits
+//   outside the repository (`worktree-home.mjs`), so the round Codex reads is no
+//   longer a sibling of its working directory but in another tree; the read-only
+//   sandbox limits writes and the network, not which files are read, so the same
+//   read is expected to pass. That layout has not been captured against a real
+//   Codex yet; the capture script now builds it.
 // - **A configuration error.** A malformed `config.toml` in a throwaway
 //   `CODEX_HOME` does not stop the server: it logs "Invalid configuration; using
 //   defaults." on stderr, answers `initialize`, sends a `configWarning`

@@ -1,6 +1,6 @@
 // The trial `ship.mjs start` and `/tagteam:configure` run before a ship creates
-// anything: a worktree under `.tagteam/worktrees/` and a commit in it, removed
-// whether it passed or failed. A `git` stub on the PATH stands in for the sandbox's
+// anything: a worktree where a ship would make one, outside the repository, and a
+// commit in it, removed whether it passed or failed. A `git` stub on the PATH stands in for the sandbox's
 // refusal, since the suite does not run under one; it fails the one call it is told
 // to and passes every other to the real git.
 import test from "node:test";
@@ -10,10 +10,19 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { SANDBOX_STOP, sandboxTrial } from "../scripts/sandbox-trial.mjs";
-import { git, root, ship, stage } from "./ship-stage.mjs";
+import { git, root, ship, stage, stateHomeFor } from "./ship-stage.mjs";
+import { repositoryWorktreeDir } from "../scripts/lib/worktree-home.mjs";
 
 const TRIAL = path.join(root, "scripts", "sandbox-trial.mjs");
 const REAL_GIT = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+// The trial, in this process and in every child, puts its worktree under a
+// scratch state folder, never the person's.
+const STATE = fs.mkdtempSync(path.join(os.tmpdir(), "tagteam-trial-state-"));
+process.env.XDG_STATE_HOME = STATE;
+process.on("exit", () => fs.rmSync(STATE, { recursive: true, force: true }));
+// Where a trial in `repo` makes its worktree.
+const homeOf = (repo) => repositoryWorktreeDir(repo, null).dir;
+
 const DENIED = "fatal: could not create directory of '.git/worktrees/x': Operation not permitted";
 
 // Every file and directory under `dir`, relative to it: what "as it was" means.
@@ -29,7 +38,7 @@ function listing(dir) {
   walk(dir, "");
   return found.sort();
 }
-const everything = (repo) => ({ git: listing(path.join(repo, ".git")), tagteam: listing(path.join(repo, ".tagteam")) });
+const everything = (repo) => ({ git: listing(path.join(repo, ".git")), tagteam: listing(path.join(repo, ".tagteam")), state: listing(STATE) });
 
 function repository({ commits = true } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "tagteam-trial-"));
@@ -112,6 +121,7 @@ for (const [step, pattern] of [["the worktree step", "worktree add"], ["the comm
     assert.match(beneath.join("\n"), /Operation not permitted/, "git's own error is not beneath the sentence");
     assert.ok(!fs.existsSync(staged.shipDir), "a ship folder was made");
     assert.ok(!fs.existsSync(path.join(staged.repo, ".tagteam", "locks")), "a lock was taken");
+    assert.ok(!fs.existsSync(stateHomeFor(staged.plan)), "the folders the trial made for its worktree were left");
     assert.deepEqual({ ...everything(staged.repo), objects: listing(path.join(staged.repo, ".git", "objects")) }, before);
     fs.rmSync(staged.dir, { recursive: true, force: true });
   });
@@ -172,7 +182,9 @@ test("start with no sandbox goes on as before and the trial leaves no worktree e
   assert.equal(started.status, 0, started.stderr);
   assert.match(started.json.next, /begin --plan .* --spec 01-a$/);
   assert.deepEqual(listing(path.join(staged.repo, ".git", "worktrees")).filter((entry) => !entry.startsWith("demo")), []);
-  assert.deepEqual(listing(path.join(staged.repo, ".tagteam", "worktrees")).filter((entry) => !entry.startsWith("demo")), []);
+  const home = repositoryWorktreeDir(staged.repo, null, { env: { XDG_STATE_HOME: stateHomeFor(staged.plan) } }).dir;
+  assert.deepEqual(listing(home).filter((entry) => !entry.startsWith("demo")), []);
+  assert.ok(!fs.existsSync(path.join(staged.repo, ".tagteam", "worktrees")), "a worktree was made inside the repository");
   assert.deepEqual(looseObjects(), objects);
   assert.equal(refs(), refsBefore);
   fs.rmSync(staged.dir, { recursive: true, force: true });
@@ -229,9 +241,9 @@ test("two trials at once both pass, and neither removes the other's worktree or 
   const pidOf = (name) => Number(fs.readFileSync(path.join(gate, `at-${name}`), "utf8"));
   fs.writeFileSync(path.join(gate, `go-${first}`), "");
   assert.equal(await exits.get(pidOf(first)), 0);
-  assert.ok(fs.existsSync(path.join(repo, ".tagteam", "worktrees", second)), "the first trial removed the second's worktree");
+  assert.ok(fs.existsSync(path.join(homeOf(repo), second)), "the first trial removed the second's worktree");
   assert.ok(fs.existsSync(path.join(repo, ".git", "worktrees", second)), "the first trial removed the second's entry");
-  assert.ok(!fs.existsSync(path.join(repo, ".tagteam", "worktrees", first)));
+  assert.ok(!fs.existsSync(path.join(homeOf(repo), first)));
   assert.equal(objectCount(), loose + 3, "the first trial removed an object that was not its own, or left one");
   fs.writeFileSync(path.join(gate, `go-${second}`), "");
   assert.equal(await exits.get(pidOf(second)), 0);

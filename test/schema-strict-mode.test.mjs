@@ -99,6 +99,9 @@ test("every Codex-bound schema exists and is strict-mode legal", () => {
 // - `maxConcurrentCodex` at the root of the configuration, and `codex` in its
 //   `$defs/roleModels` and `$defs/jobEffort`: required only while Codex is on,
 //   which the schema cannot say, so `requiredWithCodex` names them for `validateJson`.
+// - `root` in the configuration's `worktree`, the folder ships make their
+//   worktrees under: a missing one is the per-user state folder, and the
+//   version-13 files written before it existed stay current.
 // - `user_visible` in a spec's front matter, retired and ignored, and declared
 //   only so that specs written while it was required still validate.
 // - `workflows` in a spec's front matter, which most specs do not have and which
@@ -115,6 +118,7 @@ const DELIBERATELY_OPTIONAL = [
   { schema: "config.schema.json", property: "maxConcurrentCodex" },
   { schema: "config.schema.json", property: "codex", at: "/$defs/roleModels" },
   { schema: "config.schema.json", property: "codex", at: "/$defs/jobEffort" },
+  { schema: "config.schema.json", property: "root", at: "/properties/worktree" },
   { schema: "spec.schema.json", property: "user_visible" },
   { schema: "spec.schema.json", property: "workflows" }
 ];

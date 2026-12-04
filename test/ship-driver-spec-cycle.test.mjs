@@ -94,8 +94,8 @@ test("a clean spec runs begin → snapshot → verify → panel → collect → 
   const recheck = ship("recheck", plan, ["--spec", "01-a"]);
   assert.deepEqual(recheck.json.dispatch.map((entry) => entry.agent), ["tagteam:adversary"], "nothing to re-check: the adversary alone");
   assertEffort(recheck.json.dispatch[0], "high", "the fresh adversary passes effort.adversary");
-  assert.match(recheck.json.dispatch[0].prompt, /^The candidate's worktree \(copy it to check a test, never edit it\): \S+\.tagteam\/worktrees\/\S+$/m,
-    "the adversary is told which tree to copy");
+  const told = /^The candidate's worktree \(copy it to check a test, never edit it\): (\S+)$/m.exec(recheck.json.dispatch[0].prompt);
+  assert.equal(told?.[1], JSON.parse(fs.readFileSync(path.join(shipDir, "train.json"), "utf8")).worktree, "the adversary is told which tree to copy");
   write(outputOf(recheck.json.dispatch[0]), findings("adversary", oid));
 
   arriveAll(recheck);
