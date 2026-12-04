@@ -91,6 +91,7 @@ import { arriveCommand, closeSet, readSet, readiness, recordSet, restart } from 
 import { effortCheckLines } from "./lib/effort-check.mjs";
 import { codexBinary, codexVersionProblem } from "./codex-preflight.mjs";
 import { sandboxTrial } from "./sandbox-trial.mjs";
+import { isInsideRepository, legacyWorktreePath, repositoryWorktreeDir, worktreePathFor } from "./lib/worktree-home.mjs";
 import { subagentModelProblem } from "./subagent-model.mjs";
 import { usesCodex } from "./lib/uses-codex.mjs";
 import { refNameErrors } from "./lib/ref-name.mjs";
@@ -222,7 +223,9 @@ function context(options, { requireTrain = true } = {}) {
     // quota backoff is visible to every ship. Not under `.tagteam/ships/`:
     // `status.mjs` reads that directory's entries as ship slugs.
     codexRoot: path.join(repo, ".tagteam"),
-    worktree: train?.worktree ?? path.join(repo, ".tagteam", "worktrees", slug),
+    // Where `start` put it, as the train records it. Before any train, where the
+    // next `start` will put it; `start` alone decides, and stops when it cannot.
+    worktree: train?.worktree ?? (() => { try { return worktreePathFor(repo, slug, config); } catch { return legacyWorktreePath(repo, slug); } })(),
     baseOid: train?.baseOid ?? null
   };
 }
@@ -3471,7 +3474,8 @@ async function start(options) {
   // Not behind the switch above: it needs only git and this repository, and a
   // ship that reuses its worktree still commits in it. It runs before anything is
   // created, because nothing here rolls the ship folder or the lock back.
-  const trial = sandboxTrial(ctx.repo);
+  const worktree = worktreeLocation(ctx);
+  const trial = sandboxTrial(ctx.repo, { config: ctx.config });
   if (trial.kind === "git") throw Stop.raw(trial.detail, "a git command failed");
   if (trial.kind !== "passed") throw Stop.beneath(trial.say, trial.detail);
 
@@ -3501,7 +3505,7 @@ async function start(options) {
   // one is held apart from the others; see `withPrimaryGitLock`.
   await withPrimaryGitLock(ctx.repo, () => git(ctx.repo, ["fetch", "origin", "--prune"]));
   const baseOid = git(ctx.repo, ["rev-parse", `origin/${ctx.config.base}`]).stdout.trim();
-  const worktree = path.join(ctx.repo, ".tagteam", "worktrees", ctx.slug);
+  await leaveLegacyWorktree(ctx, worktree, say);
   if (exists(worktree)) {
     const listed = await withPrimaryGitLock(ctx.repo, () => git(ctx.repo, ["worktree", "list", "--porcelain"]).stdout);
     const registered = listed.includes(`worktree ${fs.realpathSync(worktree)}`) || listed.includes(`worktree ${worktree}`);
@@ -3511,6 +3515,7 @@ async function start(options) {
     if (git(worktree, ["status", "--porcelain"]).stdout.trim() !== "") throw new Stop(`The worktree for this plan is dirty; a worktree that will not come clean is holding something — look before removing it (${worktree})`);
     say.push(`Reusing the existing worktree at ${worktree}.`);
   } else {
+    fs.mkdirSync(path.dirname(worktree), { recursive: true, mode: 0o700 });
     await withPrimaryGitLock(ctx.repo, () => git(ctx.repo, ["worktree", "add", "--detach", worktree, baseOid]));
   }
   // Outside the mutex on purpose: setup runs this repository's own commands and
@@ -3552,6 +3557,44 @@ async function start(options) {
   });
   say.push(`${specs.length} specs in dependency order; ${specs.filter((spec) => spec.state === "merged").length} already merged.`);
   emit({ say, snapshot, specs, ...dependencyNext(ctx, audit) });
+}
+
+// Where this run's worktree goes: outside the repository, so that no build tool
+// searching upward from it for its configuration reaches the primary checkout's
+// (see `lib/worktree-home.mjs`). A worktree the train records outside the
+// repository that is still there is kept, wherever the root now points, so a
+// ship in flight is not moved under itself; once `end` has removed it, the next
+// `start` uses the root as configured then. Decided before anything is created.
+function worktreeLocation(ctx) {
+  const recorded = ctx.train?.worktree;
+  if (recorded && exists(recorded) && !isInsideRepository(recorded, ctx.repo)) return recorded;
+  const { dir, problem } = repositoryWorktreeDir(ctx.repo, ctx.config);
+  if (problem) throw new Stop(`The ship did not start, because its worktree has nowhere to go: ${problem}.`);
+  return path.join(dir, ctx.slug);
+}
+
+// A worktree an earlier version made inside the repository, at
+// `.tagteam/worktrees/<slug>`, is taken out so the worktree can be made again
+// outside it. Only a clean one, and never with --force: nothing of a ship lives
+// in its worktree between runs except committed work, which the branches keep,
+// and installed dependencies, which setup puts back. A dirty one stops the run as
+// a dirty worktree always has.
+async function leaveLegacyWorktree(ctx, worktree, say) {
+  const legacy = legacyWorktreePath(ctx.repo, ctx.slug);
+  if (path.resolve(worktree) === path.resolve(legacy) || !exists(legacy)) return;
+  const listed = await withPrimaryGitLock(ctx.repo, () => git(ctx.repo, ["worktree", "list", "--porcelain"]).stdout);
+  const registered = listed.includes(`worktree ${fs.realpathSync(legacy)}`) || listed.includes(`worktree ${legacy}`);
+  if (!registered) throw new Stop(`The old worktree directory for this plan, inside the repository, exists but is not a worktree of this repository; move it aside and rerun (${legacy})`);
+  if (readAudit(ctx.shipDir)?.unit?.making) { git(legacy, ["reset", "--hard"]); git(legacy, ["clean", "-fdq"]); }
+  if (git(legacy, ["status", "--porcelain"]).stdout.trim() !== "") {
+    throw new Stop(`The worktree for this plan is still inside the repository, where earlier versions put it, and is dirty, so it was not moved out; a worktree that will not come clean is holding something — look before removing it (${legacy})`);
+  }
+  const removed = await withPrimaryGitLock(ctx.repo, () => git(ctx.repo, ["worktree", "remove", legacy], { allowFailure: true }));
+  if (removed.status !== 0) {
+    throw Stop.beneath(`The worktree for this plan is still inside the repository, where earlier versions put it, and would not come out cleanly, so it was not moved; look at it before removing it (${legacy})`, removed.stderr.trim());
+  }
+  try { fs.rmdirSync(path.dirname(legacy)); } catch {}
+  say.push(`Took this plan's worktree out of the repository (${legacy}); it is made again at ${worktree}, where the repository's own configuration files are not above it.`);
 }
 
 // The audit, once per ship, at the commit the first spec starts from, and its
@@ -9456,6 +9499,8 @@ async function end(options) {
       return;
     }
     const removed = git(ctx.repo, ["worktree", "remove", ctx.worktree], { allowFailure: true });
+    // The repository's folder under the worktree root goes with its last worktree.
+    if (removed.status === 0 && !isInsideRepository(ctx.worktree, ctx.repo)) { try { fs.rmdirSync(path.dirname(ctx.worktree)); } catch {} }
     say.push(removed.status === 0 ? "Removed the worktree." : `The worktree would not come out cleanly and was left in place: ${removed.stderr.trim()}`);
   });
   const summary = specsInOrder(ctx).map((spec) => ({ id: spec.id, state: exists(statePath(ctx, spec.id)) ? readJson(statePath(ctx, spec.id)).state : "not started" }));

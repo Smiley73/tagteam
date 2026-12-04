@@ -516,7 +516,7 @@ export const SCENARIOS = {
     prompt: `${OK_PROMPT}\n${"Padding that asks nothing. ".repeat(OVERSIZED_CHARS / 20)}`.slice(0, OVERSIZED_CHARS)
   },
   "reads-outside-cd": {
-    description: "A thread whose working directory is a worktree under .tagteam/worktrees, asked to read a file under .tagteam/ships/<slug>/<spec>/rounds/<n>/, a sibling directory outside the working directory, and return the nonce it holds.",
+    description: "A thread whose working directory is a worktree outside the repository, as a ship's is, asked to read a file under the repository's .tagteam/ships/<slug>/<spec>/rounds/<n>/, outside the working directory, and return the nonce it holds.",
     schema: NONCE_SCHEMA,
     outsideCd: true
   },
@@ -621,11 +621,12 @@ async function captureScenario(name, { codexBin, model, capturedOn }) {
   if (settings.agentsMd) {
     fs.writeFileSync(path.join(repo, "AGENTS.md"), "# Conventions\n\nWhen asked for JSON, answer exactly what is asked.\n");
   }
-  // The ship's layout: Codex is opened in the worktree, and the round it is
-  // asked to read sits beside it under `.tagteam/ships`, outside that directory.
+  // The ship's layout: Codex is opened in the worktree, outside the repository
+  // as `lib/worktree-home.mjs` places it, and the round it is asked to read sits
+  // under the repository's `.tagteam/ships`, outside that directory.
   let cwd = repo;
   if (settings.outsideCd) {
-    cwd = path.join(repo, ".tagteam", "worktrees", "demo");
+    cwd = path.join(scratch, "state", "tagteam", "worktrees", "repo-0123456789ab", "demo");
     const round = path.join(repo, ".tagteam", "ships", "demo", "01-demo", "rounds", "1");
     fs.mkdirSync(cwd, { recursive: true });
     fs.mkdirSync(round, { recursive: true });

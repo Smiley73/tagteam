@@ -196,8 +196,11 @@ test("an oversized request is refused at turn/start, with Codex's sentence and n
   assert.equal(outcome.message, "Input exceeds the maximum length of 1048576 characters.");
 });
 
-// The ship's on-disk request has Codex read the round's diff, which sits beside
-// the worktree it is opened in and not under it.
+// The ship's on-disk request has Codex read the round's diff, which sits under
+// the repository's .tagteam/ships and not under the worktree it is opened in.
+// The capture was made when the worktree sat inside the repository, beside that
+// folder; a ship's worktree now sits outside the repository, and the capture
+// script makes that layout the next time it is run.
 test("Codex returned a nonce held only in a file outside its working directory", async () => {
   const capture = fixture("reads-outside-cd");
   assert.equal(capture.synthetic, false);

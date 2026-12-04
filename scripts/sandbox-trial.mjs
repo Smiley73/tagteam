@@ -3,9 +3,10 @@
 //
 //   node scripts/sandbox-trial.mjs <repository root>
 //
-// With Claude Code's Bash sandbox on, git cannot make a worktree under
-// `.tagteam/worktrees/` or commit in one: it is refused with "Operation not
-// permitted" on the worktree's entry in the git directory. And a step helper
+// With Claude Code's Bash sandbox on, git cannot make a ship's worktree or commit
+// in one: it is refused with "Operation not permitted" on the worktree's entry in
+// the git directory, and on the worktree itself, which sits outside the
+// repository (see `lib/worktree-home.mjs`). And a step helper
 // starts its command with `nohup`, which the sandbox can stop even where git is
 // let through. The trial launches `nohup` once and makes the writes a ship makes,
 // in the same places, under a name no plan slug can take — a worktree and a
@@ -22,6 +23,7 @@ import process from "node:process";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isMain } from "./lib/is-main.mjs";
+import { repositoryWorktreeDir } from "./lib/worktree-home.mjs";
 
 export const SANDBOX_STOP = "Claude Code's Bash sandbox is on and does not let a ship make its worktree, commit in it or start its steps, so nothing was started. "
   + 'A ship needs the sandbox off: set { "sandbox": { "enabled": false } } in your Claude Code settings and run /tagteam:ship again.';
@@ -67,16 +69,21 @@ function remove(target, left, how) {
  * "git" (git failed for another reason) or "left" (it passed but could not remove
  * something); `say` is the one-sentence reason, and `detail` git's own error.
  */
-export function sandboxTrial(repo) {
+export function sandboxTrial(repo, { config = readConfig(repo), env = process.env } = {}) {
   // A plan slug is lowercase and hyphenated, so it never holds a dot.
   const name = `tagteam-trial.${randomBytes(6).toString("hex")}`;
   const common = run(repo, ["rev-parse", "--git-common-dir"]);
   if (!common.ok) return { kind: "git", say: "", detail: describe(common) };
   const store = path.resolve(repo, common.out);
-  const worktree = path.join(repo, ".tagteam", "worktrees", name);
+  // Where a ship of this repository would put its worktree, so the trial makes
+  // the same writes in the same places.
+  const { dir: home, problem } = repositoryWorktreeDir(repo, config, { env });
+  if (problem) return { kind: "location", say: `A ship's worktree has nowhere to go: ${problem}.`, detail: "" };
+  const worktree = path.join(home, name);
   const entry = path.join(store, "worktrees", name);
-  const parents = [path.join(store, "worktrees"), path.join(repo, ".tagteam"), path.join(repo, ".tagteam", "worktrees")]
-    .filter((dir) => !fs.existsSync(dir));
+  // Every folder the trial's writes would create, outermost first, so each one
+  // made can be taken away again, innermost first.
+  const parents = [path.join(store, "worktrees"), ...missingAncestors(home)].filter((dir) => !fs.existsSync(dir));
   const objects = [];
   let failed = launch();
   // Every step after a failed one is skipped. A step that writes an object has
@@ -123,6 +130,23 @@ export function sandboxTrial(repo) {
 }
 
 const describe = ({ command, said }) => `${command}: ${said}`;
+
+// `dir` and each folder above it that does not exist yet, outermost first.
+function missingAncestors(dir) {
+  const missing = [];
+  for (let at = path.resolve(dir); !fs.existsSync(at); at = path.dirname(at)) {
+    missing.unshift(at);
+    if (path.dirname(at) === at) break;
+  }
+  return missing;
+}
+
+// The repository's configuration, for its `worktree.root`; none, or one that
+// cannot be read, leaves the default root. `/tagteam:configure` runs the trial
+// before a configuration may exist.
+function readConfig(repo) {
+  try { return JSON.parse(fs.readFileSync(path.join(repo, ".tagteam", "config.json"), "utf8")); } catch { return null; }
+}
 
 function main() {
   const repo = process.argv[2];

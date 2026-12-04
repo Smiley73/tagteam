@@ -119,10 +119,23 @@ function assertStopOpensPlainly({ status, stderr, json }) {
 // wrong set. Empty is how the driver reads "no run"; a run given in `env` wins.
 // The same goes for the workflow subagent model variable a developer may have in
 // their own shell: `start` refuses while it is in effect, so only a test sets it.
+// A configuration that names no worktree root puts a ship's worktree under the
+// state folder. A test's is `state/` beside the fixture's repository, never the
+// person's: inside the fixture's directory, so a copy of the fixture carries its
+// worktree with it, and not written into the committed configuration, which a
+// copy would then change. A plan outside any fixture gets a scratch one.
+const STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tagteam-state-"));
+process.on("exit", () => fs.rmSync(STATE_HOME, { recursive: true, force: true }));
+export function stateHomeFor(plan) {
+  for (let at = path.resolve(plan); path.dirname(at) !== at; at = path.dirname(at)) {
+    if (path.basename(at) === ".tagteam") return path.join(path.dirname(path.dirname(at)), "state");
+  }
+  return STATE_HOME;
+}
 export function ship(sub, plan, extra = [], env = {}) {
   const { [SUBAGENT_MODEL_VARIABLE]: inheritedModel, ...inherited } = process.env;
   const result = spawnSync(process.execPath, [SHIP, sub, "--plan", plan, ...extra], {
-    encoding: "utf8", env: { ...inherited, TAGTEAM_SKIP_TOOL_CHECKS: "1", TAGTEAM_RUN_ID: "", ...env }
+    encoding: "utf8", env: { ...inherited, TAGTEAM_SKIP_TOOL_CHECKS: "1", TAGTEAM_RUN_ID: "", XDG_STATE_HOME: stateHomeFor(plan), ...env }
   });
   let json = null;
   try { json = JSON.parse(result.stdout); } catch {}

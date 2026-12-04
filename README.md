@@ -73,6 +73,15 @@ sandbox off (`{ "sandbox": { "enabled": false } }`). `/tagteam:ship` refuses bef
 starting when the sandbox does not allow them, and `/tagteam:plan` needs nothing
 from the sandbox.
 
+A ship's worktree sits outside the repository, in a per-user state folder
+(`~/.local/state/tagteam/worktrees` on Linux, `~/Library/Application Support/tagteam/worktrees`
+on macOS, `%LOCALAPPDATA%\tagteam\worktrees` on Windows, or `$XDG_STATE_HOME/tagteam/worktrees`
+when that is set), so that build tools searching parent folders for their
+configuration never find the repository's own. The agents read and edit files
+there, outside the session's project folder. Auto mode lets them. In `acceptEdits`
+mode, add that folder to `permissions.additionalDirectories` in your Claude Code
+settings, or reads and edits there are refused.
+
 Required only with Codex on: the [Codex CLI](https://github.com/openai/codex)
 0.153.0 or newer, refused before a plan or a ship starts when older: every call
 goes through `codex app-server`, and 0.153.0 is the first release that reports the
@@ -229,6 +238,7 @@ newcomer would change:
 | `planBranch`, `carry`, `mergeWithOpenFindings` | Whether a plan's specs merge into a branch of their own without waiting, and whether a spec whose fix rounds ran out may merge with its open findings disclosed (`carry`: findings that may be carried; `mergeWithOpenFindings`: more). See [Shipping a plan as one](docs/shipping.md#shipping-a-plan-as-one) |
 | `limits`, `ciWaitSec`, `ciStartWaitSec` | Fix rounds, CI repairs, carried findings and follow-up units, and how long to wait for checks |
 | `versionFiles` | The lines that carry your version, so a plan's one increase is made for you |
+| `worktree.setup`, `worktree.root` | What makes a fresh worktree buildable, such as `npm ci`, and where ships put their worktrees: a folder outside the repository, by default the per-user state folder named in [Install](#install) |
 
 **Lenses.** The plugin ships ten briefs: correctness, resilience, security,
 architecture, code-quality, experience, consistency, cost, economy and `docs`,
