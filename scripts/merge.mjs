@@ -7,9 +7,10 @@
 // orchestrator whose context has been summarized is exactly the actor that would
 // helpfully recompute it.
 //
-// `--match-head-commit` is what makes "you merged what you reviewed" true. It is
-// part of the merge, not a check bolted on beside it: GitHub refuses the merge
-// if the branch head has moved since.
+// The merge request's `sha` is what makes "you merged what you reviewed" true.
+// It is part of the merge, not a check bolted on beside it: GitHub refuses the
+// merge if the branch head has moved since. Every call goes through REST
+// (lib/github.mjs), since GraphQL is blocked in a cloud session.
 //
 // Two bases can be merged into, and no third. One is the base the review was
 // bound to. The other is a base that moved since, *and* that this exact
@@ -30,6 +31,7 @@ import { spawnSync } from "node:child_process";
 import { evaluate, readApprovedWorkflows } from "./gates.mjs";
 import { landingDecision } from "./lib/landing.mjs";
 import { isMain } from "./lib/is-main.mjs";
+import { failureOf, github } from "./lib/github.mjs";
 import { withPrimaryGitLock } from "./lib/locks.mjs";
 import { decisionOf, increaseOf, isPlanRoute, versionFilesOf } from "./lib/plan-route.mjs";
 import { acceptedChecksIn } from "./lib/ledger.mjs";
@@ -81,7 +83,7 @@ export async function mergeSpec(statePath, { repo, configPath, approvedPath, dry
     );
   }
 
-  // --match-head-commit pins what is merged; it says nothing about what it is
+  // The merge's `sha` pins what is merged; it says nothing about what it is
   // merged *into*. A base that moved since the review — an earlier spec landing,
   // or a push from outside — means the result is a combination nobody looked at,
   // unless something looked at that combination: the landing record below is a
@@ -128,16 +130,10 @@ export async function mergeSpec(statePath, { repo, configPath, approvedPath, dry
   // And the pull request has to be aimed where the review assumed. A branch with
   // the reviewed head can target something else entirely, and GitHub will merge
   // it there.
-  const view = spawnSync("gh", ["pr", "view", String(pr.number), "--json", "baseRefName,headRefOid,state"], {
-    cwd: repo, encoding: "utf8", shell: false
-  });
-  if (view.status !== 0) throw new Error(`could not read PR #${pr.number}: ${(view.stderr || view.stdout || "").trim()}`);
-  let live;
-  try {
-    live = JSON.parse(view.stdout);
-  } catch {
-    throw new Error(`could not parse PR #${pr.number} metadata; nothing was merged`);
-  }
+  const hub = github(repo);
+  const view = hub.viewPr(pr.number);
+  if (view.status !== 0) throw new Error(`could not read PR #${pr.number}: ${failureOf(view)}`);
+  const live = view.pr;
   if (live.baseRefName !== state.base) {
     throw new Error(`PR #${pr.number} targets ${live.baseRefName}, not the reviewed base ${state.base}; nothing was merged`);
   }
@@ -145,21 +141,17 @@ export async function mergeSpec(statePath, { repo, configPath, approvedPath, dry
     throw new Error(`PR #${pr.number} now heads at ${live.headRefOid?.slice(0, 12)}, not the reviewed ${candidateOid.slice(0, 12)}; nothing was merged`);
   }
 
-  const argv = [
-    "pr", "merge", String(pr.number),
-    "--squash",
-    "--match-head-commit", candidateOid,
-    "--delete-branch=false"
-  ];
-  if (dryRun) return { ok: true, dryRun: true, argv, candidateOid, pr: pr.number };
+  // The branch is kept: nothing here deletes it.
+  const request = hub.mergeArgs(pr.number, { method: "squash", sha: candidateOid });
+  if (dryRun) return { ok: true, dryRun: true, request, candidateOid, pr: pr.number };
 
-  const merged = spawnSync("gh", argv, { cwd: repo, encoding: "utf8", shell: false });
+  const merged = hub.mergePr(pr.number, { method: "squash", sha: candidateOid });
   if (merged.status !== 0) {
     // Every failure stops here and reports. A base that moved, a check that
     // turned red, a protection rule -- all of them are decisions, and none of
     // them are safe to resolve by rebasing and merging something nobody looked
     // at.
-    throw new Error(`gh pr merge refused PR #${pr.number}: ${(merged.stderr || merged.stdout || "").trim()}`);
+    throw new Error(`GitHub refused to merge PR #${pr.number}: ${failureOf(merged)}`);
   }
   return { ok: true, merged: true, pr: pr.number, candidateOid, branch };
 }
@@ -190,7 +182,7 @@ const readJsonFile = (file, what) => {
  * or a base the tip already contains — and the live pull request aimed at the
  * recorded base and heading at the tip.
  *
- * All of it under the primary checkout's lock, from the fetch to `gh pr merge`.
+ * All of it under the primary checkout's lock, from the fetch to the merge request.
  * For version lines that window is the collision itself: two plans increasing
  * from one value write identical lines, GitHub merges the second cleanly onto
  * the first, and both land one number. Held across the merge, a second plan's
@@ -244,7 +236,7 @@ export async function mergePlan(shipDir, { repo, dryRun = false } = {}) {
 
     // Fetched first, inside the lock: the base read here is the one the version
     // condition and the landing check are held to, and nothing can move it on
-    // this checkout's side before `gh pr merge` has gone through.
+    // this checkout's side before the merge request has gone through.
     const fetched = spawnSync("git", ["-C", repo, "fetch", "origin", "--prune"], { encoding: "utf8", shell: false });
     if (fetched.status !== 0) throw refuse(`could not fetch origin: ${(fetched.stderr || "").trim()}`);
     const current = spawnSync("git", ["-C", repo, "rev-parse", `origin/${route.base}`], { encoding: "utf8", shell: false });
@@ -273,10 +265,10 @@ export async function mergePlan(shipDir, { repo, dryRun = false } = {}) {
       throw refuse(`origin/${route.base} is at ${short(baseOid)}, which ${route.branch} at ${short(tip)} does not contain, and${about}`, BASE_NOT_ACCEPTED);
     }
 
-    const view = spawnSync("gh", ["pr", "view", String(pr.number), "--json", "baseRefName,headRefOid,state"], { cwd: repo, encoding: "utf8", shell: false });
-    if (view.status !== 0) throw refuse(`could not read PR #${pr.number}: ${(view.stderr || view.stdout || "").trim()}`);
-    let live;
-    try { live = JSON.parse(view.stdout); } catch { throw refuse(`could not parse PR #${pr.number} metadata`); }
+    const hub = github(repo);
+    const view = hub.viewPr(pr.number);
+    if (view.status !== 0) throw refuse(`could not read PR #${pr.number}: ${failureOf(view)}`);
+    const live = view.pr;
     if (live.state && live.state !== "OPEN") throw refuse(`PR #${pr.number} is ${live.state}, not open`);
     if (live.baseRefName !== route.base) throw refuse(`PR #${pr.number} targets ${live.baseRefName}, not ${route.base}, the base this train recorded`);
     if (live.headRefOid !== tip) throw refuse(`PR #${pr.number} now heads at ${short(live.headRefOid)}, not the confirmed tip ${short(tip)}`);
@@ -288,10 +280,10 @@ export async function mergePlan(shipDir, { repo, dryRun = false } = {}) {
     // refused, and the one squash commit GitHub makes is signed by GitHub. Either
     // way the commit that merges is the tip that was checked. The branch is
     // deleted afterwards by the driver, never by the merge.
-    const argv = ["pr", "merge", String(pr.number), method === "squash" ? "--squash" : "--merge", "--match-head-commit", tip, "--delete-branch=false"];
-    if (dryRun) return { ok: true, dryRun: true, argv, method, tip, baseOid, pr: pr.number };
-    const merged = spawnSync("gh", argv, { cwd: repo, encoding: "utf8", shell: false });
-    if (merged.status !== 0) throw refuse(`gh pr merge refused PR #${pr.number}: ${(merged.stderr || merged.stdout || "").trim()}`);
+    const how = { method: method === "squash" ? "squash" : "merge", sha: tip };
+    if (dryRun) return { ok: true, dryRun: true, request: hub.mergeArgs(pr.number, how), method, tip, baseOid, pr: pr.number };
+    const merged = hub.mergePr(pr.number, how);
+    if (merged.status !== 0) throw refuse(`GitHub refused to merge PR #${pr.number}: ${failureOf(merged)}`);
     return { ok: true, merged: true, method, pr: pr.number, tip, baseOid, branch: route.branch, base: route.base };
   });
 }

@@ -21,7 +21,7 @@ command.
 | `git -C "$R" status --porcelain` is empty | no — warn |
 | `node "$P/scripts/sandbox-trial.mjs" "$R"` — whether Claude Code's Bash sandbox, when on, lets a ship make its worktree, commit in it and start its steps | no — report it |
 | `node "$P/scripts/codex-preflight.mjs" version` — Codex 0.153.0 or newer | yes, only when Codex is used |
-| `gh auth status` and `gh repo view --json defaultBranchRef` | yes |
+| `gh api user` (signed in) and `gh api repos/{owner}/{repo} --jq .default_branch`, run in `$R` | yes |
 | `node "$P/scripts/codex-preflight.mjs" probe` — one live Codex call in a temp directory | yes, only when Codex is used |
 | `node "$P/scripts/subagent-model.mjs" report` — whether `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` is set and what it does | no — report it |
 | `codegraph` on PATH and `.codegraph/` present | no |
@@ -76,7 +76,7 @@ worded as a review would word it.
 
 ## Infer first
 
-- **base** — `gh repo view --json defaultBranchRef`.
+- **base** — `gh api repos/{owner}/{repo} --jq .default_branch`, run in `$R`.
 - **verify** — read the project's manifest and take the real commands.
   `package.json` scripts, a `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`.
   Propose the test command unconditionally, and lint or typecheck conditioned on

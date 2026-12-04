@@ -231,11 +231,28 @@ test("a killed read is no rows before any row was seen, and no new information a
 
 // --- through the real CLI --------------------------------------------------------
 
-function stage(ghSource) {
+// A node `gh` that answers the pull request's head and its commit statuses at
+// once, and runs `ghSource` for the read of its check runs, with `rows(list)`
+// printing a list of \`gh pr checks\` rows as GitHub's check runs. A source that
+// prints something else, fails or never answers does so from the first call.
+const GH_PREAMBLE = `
+const endpoint = process.argv[5] ?? "";
+const rows = (list) => process.stdout.write(JSON.stringify({ total_count: list.length, check_runs: list.map((row) => ({
+  name: row.name, details_url: row.link ?? "", completed_at: row.completedAt ?? null,
+  ...(["IN_PROGRESS", "QUEUED", "PENDING"].includes(row.state) ? { status: row.state.toLowerCase(), conclusion: null } : { status: "completed", conclusion: row.state.toLowerCase() })
+})) }));
+const answered = (value) => { process.stdout.write(JSON.stringify(value)); process.exit(0); };
+`;
+const ON_HEAD = `
+if (/\\/pulls\\/7$/.test(endpoint)) answered({ number: 7, head: { sha: "abc" } });
+if (/\\/status\\?/.test(endpoint)) answered({ total_count: 0, statuses: [] });
+`;
+
+function stage(ghSource, { fromFirstCall = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tagteam-ci-wait-"));
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env node\n${ghSource}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env node\n${GH_PREAMBLE}${fromFirstCall ? "" : ON_HEAD}${ghSource}\n`, { mode: 0o755 });
   return { dir, out: path.join(dir, "out", "ci.json"), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
 }
 
@@ -243,7 +260,7 @@ function cli(staged, flags) {
   const started = Date.now();
   const result = spawnSync(process.execPath, [CI_WAIT, "--pr", "7", "--out", staged.out, "--repo", staged.dir, ...flags], {
     encoding: "utf8",
-    env: { ...process.env, PATH: staged.PATH },
+    env: { ...process.env, PATH: staged.PATH, GH_REPO: "tagteam-test/stub" },
     timeout: 60_000
   });
   return { ...result, seconds: (Date.now() - started) / 1000 };
@@ -271,11 +288,11 @@ test("a wait whose starter died before it was up stops at its first look and wri
   // its parent then took the reaper for its starter, read on to the deadline and
   // wrote the result; one told its starter's pid sees it gone. The gh answers
   // after a pause, so a look after a read also finds the shell gone.
-  const staged = stage(`setTimeout(() => process.stdout.write(${JSON.stringify(JSON.stringify(running))}), 300);`);
+  const staged = stage(`setTimeout(() => rows(${JSON.stringify(running)}), 300);`);
   const stderr = path.join(staged.dir, "stderr.txt");
   const poller = [process.execPath, CI_WAIT, "--pr", "7", "--out", staged.out, "--repo", staged.dir, "--wait-sec", "3"].map((part) => JSON.stringify(part)).join(" ");
   const launcher = spawn("sh", ["-c", `${poller} --parent-pid $$ </dev/null >/dev/null 2>${JSON.stringify(stderr)} & echo $!`], {
-    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: staged.PATH }
+    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: staged.PATH, GH_REPO: "tagteam-test/stub" }
   });
   let out = "";
   launcher.stdout.on("data", (chunk) => { out += chunk; });
@@ -288,7 +305,7 @@ test("a wait whose starter died before it was up stops at its first look and wri
 });
 
 test("a gh that fails with nothing on stdout waits out the start limit and stops as not-started", () => {
-  const staged = stage("process.stderr.write('HTTP 401: Bad credentials\\n'); process.exit(1);");
+  const staged = stage("process.stderr.write('HTTP 401: Bad credentials\\n'); process.exit(1);", { fromFirstCall: true });
   const result = cli(staged, ["--wait-sec", "5", "--start-wait-sec", "0.5"]);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.seconds >= 0.5 && result.seconds < 5, `took ${result.seconds}s`);
@@ -298,7 +315,7 @@ test("a gh that fails with nothing on stdout waits out the start limit and stops
 });
 
 test("a timeout writes not-started privately, prints one line and exits 0", () => {
-  const staged = stage("process.stdout.write('[]');");
+  const staged = stage("rows([]);");
   const result = cli(staged, ["--wait-sec", "5", "--start-wait-sec", "0.3"]);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.seconds < 5, `took ${result.seconds}s`);
@@ -312,7 +329,7 @@ test("a timeout writes not-started privately, prints one line and exits 0", () =
 });
 
 test("unparseable output still exits 2", () => {
-  const staged = stage("process.stdout.write('<html>gateway timeout</html>');");
+  const staged = stage("process.stdout.write('<html>gateway timeout</html>');", { fromFirstCall: true });
   const result = cli(staged, ["--wait-sec", "5", "--start-wait-sec", "1"]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /could not read checks for PR #7/);
@@ -320,7 +337,7 @@ test("unparseable output still exits 2", () => {
 });
 
 test("--start-wait-sec takes only a non-negative number", () => {
-  const staged = stage("process.stdout.write('[]');");
+  const staged = stage("rows([]);");
   for (const value of ["-1", "soon", "Infinity"]) {
     const result = cli(staged, ["--wait-sec", "5", "--start-wait-sec", value]);
     assert.equal(result.status, 2, `${value} was accepted`);

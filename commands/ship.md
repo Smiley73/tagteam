@@ -496,7 +496,7 @@ is not that approval, and `finish` refuses to merge without one anyway.
 
 That authorizes exactly one thing: `merge.mjs`, through `finish`, on a `ready`
 verdict, for a spec of this plan — a whole-plan fix unit, below, is one. Not
-`gh pr merge` by hand, not merging when `merge.mjs` refuses, not loosening a
+a merge by hand, not merging when `merge.mjs` refuses, not loosening a
 gate that fired. A refused merge — a protection rule, a failing check, a change
 that no longer lands as what was reviewed — is a stop: say what it said.
 

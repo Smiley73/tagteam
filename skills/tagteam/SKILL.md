@@ -543,8 +543,8 @@ git -C "$R" config --type=bool --get commit.gpgsign                     # read-o
 git -C "$R" config --get gpg.format                                     # read-only: with ssh, a key has to be named
 git -C "$R" config --get user.signingkey                                # read-only: the key, for ssh
 git -C "$R" config --get gpg.ssh.defaultKeyCommand                      # read-only: or the command that finds one, for ssh
-gh pr create --base plan/<slug> --head "<branch>" --title "<title>" --body-file <file>
-gh pr view <number> --json state,mergedAt,mergeCommit,headRefOid,baseRefName  # read-only: the merge commit a squash made
+gh api -X POST repos/{owner}/{repo}/pulls -f title="<title>" -f head="<branch>" -f base=plan/<slug> -F body=@<file>
+gh api repos/{owner}/{repo}/pulls/<number>                              # read-only: state, merged_at, merge_commit_sha — the merge commit a squash made
 ```
 
 The push creates the plan branch at `start` and is never forced. Every commit the
@@ -597,7 +597,7 @@ recorded tip and never through a pull request, because what the verify commands
 and the panel judged is that one two-parent commit: a pull request would land a
 squash of it, which is a different commit nobody reviewed, and would lose the
 second parent that keeps the base's history in the plan branch's. The merge in
-the worktree is local and is not a pull request merge, so `--match-head-commit`
+the worktree is local and is not a pull request merge, so the merge's `sha`
 does not apply to it. The plan branch is checked against the record immediately
 before the push, so a branch someone moved, rewound or deleted is the stop above
 rather than something a fast-forward goes over; a push refused all the same is
@@ -636,10 +636,10 @@ check, the landing check's four and the whole-plan check's snapshot, these are
 its forms:
 
 ```bash
-gh pr create --base <base> --head plan/<slug> --title "<title>" --body-file <file>   # the plan's own pull request
-gh pr edit <number> --title "<title>" --body-file <file>                            # its body, when the orchestrator rewrote it
-gh pr view plan/<slug> --json number,url,state,headRefOid,baseRefName,mergeCommit    # read-only: open, merged, and where it heads
-gh pr checks <number> --json name,state,bucket,link,completedAt                      # read-only, through ci-wait.mjs
+gh api -X POST repos/{owner}/{repo}/pulls -f title="<title>" -f head=plan/<slug> -f base=<base> -F body=@<file>   # the plan's own pull request
+gh api -X PATCH repos/{owner}/{repo}/pulls/<number> -f title="<title>" -F body=@<file>                             # its body, when the orchestrator rewrote it
+gh api "repos/{owner}/{repo}/pulls?head=<owner>:plan/<slug>&state=all"                                            # read-only: open, merged, and where it heads
+gh api "repos/{owner}/{repo}/commits/<head>/check-runs?per_page=100&page=<n>"                                     # read-only, through ci-wait.mjs, with .../status beside it
 git -C "$R" merge-base <planTip> <baseOid>                    # read-only: the reviewed base, worked out for this tip
 git -C "$R" cat-file blob <commit>:<file>                     # read-only: a version line at the tip and on the base
 git -C "$W" checkout --detach <planTip>                       # the tip the landing check and the merge of the base start from
@@ -651,8 +651,8 @@ git -C "$W" commit-tree -S <tree> -p <planTip> -p <baseOid> -m "<message>"   # t
 git -C "$W" merge --quit                                      # the merge is committed; nothing is left in progress
 git -C "$W" switch --discard-changes --detach <mergeCommit>   # the worktree on it, as it is
 git -C "$R" push origin <mergeCommit>:refs/heads/plan/<slug>  # the push above: recorded before, confirmed after
-gh pr merge <number> --merge --match-head-commit <planTip> --delete-branch=false   # merge.mjs, on a person's Merge only
-gh pr merge <number> --squash --match-head-commit <planTip> --delete-branch=false  # merge.mjs, on a person's Squash only
+gh api -X PUT repos/{owner}/{repo}/pulls/<number>/merge -f merge_method=merge -f sha=<planTip>    # merge.mjs, on a person's Merge only
+gh api -X PUT repos/{owner}/{repo}/pulls/<number>/merge -f merge_method=squash -f sha=<planTip>   # merge.mjs, on a person's Squash only
 git -C "$R" push origin --delete plan/<slug>                  # once the plan's pull request has merged
 ```
 
@@ -776,7 +776,7 @@ git -C "$R" cat-file blob <commit>:<file>                                 # read
 
 **Never:** amend, interactive-rebase, `push --force` without a lease,
 `reset --hard` over committed work, commit or check out in the primary checkout,
-merge without `--match-head-commit`, delete a branch inside a merge command,
+merge without the reviewed `sha`, delete a branch inside a merge command,
 `worktree remove --force`, or `git rev-parse HEAD` to learn the reviewed commit
 (it is in `state.json`, and after every fix round HEAD is a different commit).
 
@@ -808,8 +808,8 @@ were shown, and `merge.mjs` re-reads it — with every result the person was sho
 
 **It authorizes `merge.mjs`, and nothing else.** `merge.mjs` re-fetches,
 compares `origin/<base>` against the base the review was bound to, and re-reads
-the live pull request's target and head before it merges. A hand-rolled `gh pr
-merge` skips all three.
+the live pull request's target and head before it merges. A merge by hand, on
+GitHub or through `gh`, skips all three.
 
 A base that has moved is not a refusal on its own. The base `merge.mjs` accepts
 is the reviewed one *or* a base a landing check cleared for this exact candidate:

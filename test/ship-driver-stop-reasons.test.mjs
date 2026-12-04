@@ -35,7 +35,7 @@ test("a failing GitHub command at publish is led by the step, what failed and th
   const { lead, raw } = leadAndRaw(published);
   assert.match(lead, /^The publish step for 01-a stopped because a GitHub command failed\. /);
   assert.match(lead, /run the same command again, or stop the train with `ship\.mjs end`\.$/);
-  assert.match(raw, /^gh pr \w+: gh: HTTP 502 from the stub$/m, "the raw error is kept under the lead");
+  assert.match(raw, /^creating the pull request: gh: HTTP 502 from the stub$/m, "the raw error is kept under the lead");
   assert.ok(opensPlainly(published.stderr));
 });
 
@@ -106,6 +106,7 @@ test("the predicate rejects the old raw openings and accepts written stops", () 
   for (const raw of [
     "git -C /tmp/repo rev-parse --show-toplevel: fatal: not a git repository",
     "gh pr create: HTTP 502",
+    "gh api -X POST repos/o/r/pulls: HTTP 502",
     "ship-lock.mjs acquire: Error: EACCES",
     "gates.mjs init: something",
     "could not read /tmp/repo/.tagteam/ships/demo/train.json: Unexpected end of JSON input",
@@ -120,7 +121,7 @@ test("the predicate rejects the old raw openings and accepts written stops", () 
     "plan/demo on origin is at b31b6ddca828, a commit this ship did not record making.",
     "git 2.38 or newer is required and this machine has 2.37. Upgrade git and run this again.",
     "could not read pull request #4 from GitHub (HTTP 502), so it is not known. Run this again.",
-    "The publish step for 01-a stopped because a GitHub command failed. Put right what the error below says.\ngh pr create: HTTP 502"
+    "The publish step for 01-a stopped because a GitHub command failed. Put right what the error below says.\ncreating the pull request: HTTP 502"
   ]) assert.equal(opensPlainly(written), true, `rejected ${JSON.stringify(written)}`);
 });
 

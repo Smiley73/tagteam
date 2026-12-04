@@ -14,14 +14,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { git, stage, ship, driveToPublishable, stagePlan, onOrigin, ghCalls, pullsOf, trainOf,
-  setTrainRoute, commitByHand, shipThrough, A_CHANGE, B_CHANGE, approveFinish, isolatedGit, setSigning, trippedSigner } from "./ship-stage.mjs";
+import { git, stage, ship, driveToPublishable, stagePlan, onOrigin, pullsOf, trainOf,
+  setTrainRoute, commitByHand, shipThrough, A_CHANGE, B_CHANGE, approveFinish, isolatedGit, setSigning, trippedSigner, restCalls, isOtherRead, ghMergeByHand } from "./ship-stage.mjs";
 import { WAITS } from "./ship-plan-route-shared.mjs";
 
 // --- the plan route --------------------------------------------------------------
 
 const planRefs = (origin) => git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/plan/");
-const apiCalls = (env) => ghCalls(env).filter((argv) => argv[0] === "api");
+// The reads of the repository's settings and rules a plan route makes: every
+// other call is about the pull requests themselves.
+const apiCalls = (env) => restCalls(env).filter(isOtherRead);
 
 test("start refuses a version-9 configuration with the run-configure exit", () => {
   const { dir, repo, plan } = stage();
@@ -265,8 +267,9 @@ test("with the setting off, a two-spec plan ships each spec to the base with no 
   assert.match(git(origin, "show", "main:b.js"), /export const twice/);
   assert.equal(planRefs(origin), "");
   assert.deepEqual(apiCalls(env), [], "the setting off made a gh api call");
-  assert.deepEqual([...new Set(ghCalls(env).map((argv) => `${argv[0]} ${argv[1]}`))].sort(),
-    ["pr create", "pr merge", "pr view"], "the setting off made a gh call it did not make before");
+  assert.deepEqual([...new Set(restCalls(env).map((call) => `${call.method} ${call.endpoint.replace(/\d+/g, "N")}`))].sort(),
+    ["GET repos/{owner}/{repo}/pulls", "GET repos/{owner}/{repo}/pulls/N", "POST repos/{owner}/{repo}/pulls", "PUT repos/{owner}/{repo}/pulls/N/merge"],
+    "the setting off made a gh call it did not make before");
   const ended = ship("end", plan, [], env);
   assert.doesNotMatch(ended.json.say.join("\n"), /plan\//);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -359,8 +362,7 @@ test("a squash merged into the plan branch before the record moved is adopted on
   const a = driveToPublishable(staged, "01-a", "app.js", A_CHANGE, env);
   assert.equal(ship("publish", plan, ["--spec", "01-a", "--title", "Ship 01-a", "--body", staged.body], env).status, 0);
   // What merge.mjs does, and then the run dies before anything is recorded.
-  const merged = spawnSync(process.execPath, [path.join(dir, "gh-stub.mjs"), "pr", "merge", "1", "--squash",
-    "--match-head-commit", a.state().candidateOid], { encoding: "utf8", env: { ...process.env, ...env } });
+  const merged = ghMergeByHand(env, 1, { sha: a.state().candidateOid });
   assert.equal(merged.status, 0, merged.stderr);
   const squash = onOrigin(origin, "plan/demo");
 
@@ -461,8 +463,7 @@ test("a spec a person merged at the reviewed head is adopted, the record follows
   assert.equal(a.finished.status, 0, a.finished.stderr);
   assert.match(a.finished.json.ask, /changes the CI workflows/);
   // They merge it on GitHub, and say to carry on with the next spec.
-  const merged = spawnSync(process.execPath, [path.join(dir, "gh-stub.mjs"), "pr", "merge", "1", "--squash",
-    "--match-head-commit", a.state().candidateOid], { encoding: "utf8", env: { ...process.env, ...env } });
+  const merged = ghMergeByHand(env, 1, { sha: a.state().candidateOid });
   assert.equal(merged.status, 0, merged.stderr);
   const squash = onOrigin(origin, "plan/demo");
   const next = ship("begin", plan, ["--spec", "02-b"], env);
@@ -738,9 +739,8 @@ test("a plan branch gone from origin after its creation was confirmed stops begi
 
 // What merge.mjs does to a spec's pull request, run by hand: a person merging it
 // on GitHub, or the ship's own merge in a run that dies before recording it.
-function mergeByHand({ dir, env }, number, candidateOid) {
-  const merged = spawnSync(process.execPath, [path.join(dir, "gh-stub.mjs"), "pr", "merge", String(number), "--squash",
-    "--match-head-commit", candidateOid], { encoding: "utf8", env: { ...process.env, ...env } });
+function mergeByHand({ env }, number, candidateOid) {
+  const merged = ghMergeByHand(env, number, { sha: candidateOid });
   assert.equal(merged.status, 0, merged.stderr);
 }
 

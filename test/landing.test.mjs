@@ -513,14 +513,15 @@ function stageMerge({ landing, candidateOid, baseMoves = true, approved = true }
 
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
+  // `gh api -X <method> <endpoint>`: reading the pull request, and merging it.
   fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\n`
-    + `if [ "$2" = "view" ]; then echo '{"baseRefName":"main","headRefOid":"${candidate}","state":"OPEN"}'; exit 0; fi\n`
-    + `if [ "$2" = "merge" ]; then echo "merged"; exit 0; fi\nexit 1\n`, { mode: 0o755 });
+    + `if [ "$3" = "GET" ]; then echo '{"number":1,"state":"open","merged_at":null,"base":{"ref":"main"},"head":{"sha":"${candidate}"}}'; exit 0; fi\n`
+    + `if [ "$3" = "PUT" ]; then echo '{"merged":true}'; exit 0; fi\nexit 1\n`, { mode: 0o755 });
 
   const setLanding = (record) => fs.writeFileSync(statePath,
     JSON.stringify({ ...JSON.parse(fs.readFileSync(statePath, "utf8")), landing: record }, null, 2));
   const run = () => spawnSync(process.execPath, [MERGE, statePath, "--repo", repo, "--config", configPath], {
-    encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
+    encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GH_REPO: "tagteam-test/stub" }
   });
   return { dir, repo, reviewedBase, newBase, candidate, setLanding, run };
 }

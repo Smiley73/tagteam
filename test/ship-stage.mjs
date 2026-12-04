@@ -241,9 +241,12 @@ export function quietPath(dir) {
 // `origin/<base>` where it was, and the second ship would meet a base that never
 // moved — which is the whole of what these tests are about.
 export const MERGING_GH = `#!/usr/bin/env node
-// pr create and pr edit record a pull request beside the bare origin; pr view
-// answers from that record and from origin's own refs; pr merge squashes the
-// reviewed commit onto the base branch there, as the real one does.
+// Answers the REST calls lib/github.mjs makes through \`gh api\`, the only way
+// the plugin reaches GitHub: creating and editing a pull request records it
+// beside the bare origin; reading one answers from that record and from origin's
+// own refs; merging squashes the reviewed commit onto the base branch there, as
+// the real one does. Anything else is refused, so a \`gh pr\`, \`gh run\` or \`gh
+// auth\` call — GraphQL, which a cloud session blocks — fails the test.
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 
@@ -252,89 +255,86 @@ const statePath = process.env.GH_STUB_STATE;
 const git = (...args) => execFileSync("git", ["-C", origin, ...args], { encoding: "utf8" }).trim();
 const load = () => { try { return JSON.parse(fs.readFileSync(statePath, "utf8")); } catch { return { pulls: [] }; } };
 const save = (state) => fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
-const flag = (argv, name) => { const at = argv.indexOf(name); return at === -1 ? null : argv[at + 1]; };
 const die = (message) => { process.stderr.write(message + "\\n"); process.exit(1); };
+const print = (value) => { process.stdout.write(JSON.stringify(value) + "\\n"); process.exit(0); };
 
 const argv = process.argv.slice(2);
 // Every call, one JSON line each, so a test can say what was never asked.
 if (process.env.GH_STUB_LOG) fs.appendFileSync(process.env.GH_STUB_LOG, JSON.stringify(argv) + "\\n");
-if (argv[0] === "auth") process.exit(0);
-// The repository's merge settings, from GH_STUB_API when a test names an answer
-// for the endpoint — { body } to print, or { error } to fail with — and
-// otherwise a repository that allows merge commits and protects nothing.
-if (argv[0] === "api") {
-  const answers = (() => { try { return JSON.parse(fs.readFileSync(process.env.GH_STUB_API, "utf8")); } catch { return {}; } })();
-  const endpoint = argv[1];
-  const fallback = endpoint === "repos/{owner}/{repo}" ? { body: { allow_merge_commit: true } }
-    : endpoint.startsWith("repos/{owner}/{repo}/rules/branches/") ? { body: [] }
-    : endpoint.endsWith("/protection") ? { error: "gh: Branch not protected (HTTP 404)" }
-    : { error: "gh stub: unknown endpoint " + endpoint };
-  const answer = answers[endpoint] ?? fallback;
-  if (answer.error) die(answer.error);
-  process.stdout.write(JSON.stringify(answer.body) + "\\n");
-  process.exit(0);
+if (argv[0] !== "api" || argv[1] !== "-X") die("gh stub: unsupported command " + argv.join(" "));
+const method = argv[2];
+// The repository GH_REPO names reads as the placeholder, so a test names an
+// endpoint the way the driver writes it.
+const slug = process.env.GH_REPO;
+const target = slug && argv[3].startsWith("repos/" + slug + "/") ? "repos/{owner}/{repo}/" + argv[3].slice(("repos/" + slug + "/").length)
+  : slug && argv[3] === "repos/" + slug ? "repos/{owner}/{repo}" : argv[3];
+const [endpoint, query = ""] = target.split("?");
+const params = new URLSearchParams(query);
+const fields = {};
+for (let index = 4; index < argv.length; index += 1) {
+  if (argv[index] === "-f" || argv[index] === "-F") {
+    const [key, ...rest] = argv[++index].split("=");
+    const value = rest.join("=");
+    fields[key] = argv[index - 1] === "-F" && value.startsWith("@") ? fs.readFileSync(value.slice(1), "utf8") : value;
+  } else if (argv[index] === "-H") index += 1;
 }
-// run rerun: recorded beside the state file, so that GH_STUB_CHECKS_AFTER_RERUN
-// answers the checks from then on — or refused, with GH_STUB_RERUN_FAILS.
-if (argv[0] === "run" && argv[1] === "rerun") {
-  if (process.env.GH_STUB_RERUN_FAILS) die("gh stub: run " + argv[2] + " cannot be rerun");
-  fs.appendFileSync(statePath + ".rerun", argv[2] + "\\n");
-  process.exit(0);
-}
-if (argv[0] !== "pr") die("gh stub: unsupported command " + argv.join(" "));
-const state = load();
-// By branch, the open pull request when there is one, as gh answers: a branch
-// whose first pull request was closed and replaced names the replacement.
-const find = (selector) => state.pulls.find((pull) => pull.branch === selector && pull.state === "OPEN")
-  ?? state.pulls.find((pull) => pull.branch === selector || String(pull.number) === String(selector))
-  ?? die("gh stub: no pull request for " + selector);
+if (method === "GET" && endpoint === "user") print({ login: "stub" });
 
-if (argv[1] === "create") {
-  const pull = {
-    number: state.pulls.length + 1, branch: flag(argv, "--head"), base: flag(argv, "--base"),
-    title: flag(argv, "--title"), body: fs.readFileSync(flag(argv, "--body-file"), "utf8"), state: "OPEN"
-  };
+const state = load();
+const byNumber = (number) => state.pulls.find((pull) => String(pull.number) === String(number)) ?? die("gh stub: Not Found (HTTP 404)");
+const headOf = (pull) => git("rev-parse", "refs/heads/" + pull.branch);
+const rest = (pull) => ({
+  number: pull.number, html_url: pull.url, title: pull.title, body: pull.body,
+  // A test may mark a pull request MERGED by hand, with no time recorded.
+  state: pull.state === "OPEN" ? "open" : "closed",
+  merged_at: pull.mergedAt ?? (pull.state === "MERGED" ? "2026-01-01T00:00:00Z" : null), merge_commit_sha: pull.mergeCommit ?? null,
+  head: { ref: pull.branch, sha: headOf(pull) }, base: { ref: pull.base }
+});
+// GH_STUB_VIEW_FAILS: GitHub cannot be reached for a merged pull request, so a
+// test can say what a failed read does after a merge.
+const view = (pull) => {
+  if (process.env.GH_STUB_VIEW_FAILS && pull.state === "MERGED") die("gh stub: HTTP 502: Bad Gateway");
+  return rest(pull);
+};
+
+let match;
+if (method === "GET" && endpoint === "repos/{owner}/{repo}/pulls") {
+  // By branch, newest first, as GitHub lists them.
+  const head = params.get("head") ?? "";
+  const branch = head.slice(head.indexOf(":") + 1);
+  print(state.pulls.filter((pull) => pull.branch === branch).reverse().map(view));
+} else if (method === "POST" && endpoint === "repos/{owner}/{repo}/pulls") {
+  const pull = { number: state.pulls.length + 1, branch: fields.head, base: fields.base, title: fields.title, body: fields.body, state: "OPEN" };
   pull.url = "https://example.invalid/pull/" + pull.number;
   state.pulls.push(pull);
   save(state);
-  process.stdout.write(pull.url + "\\n");
-} else if (argv[1] === "edit") {
+  print(rest(pull));
+} else if ((match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)$/.exec(endpoint))) {
+  const pull = byNumber(match[1]);
+  if (method === "GET") print(view(pull));
+  if (method !== "PATCH") die("gh stub: unsupported " + method + " " + endpoint);
   if (process.env.GH_STUB_EDIT_FAILS) die("gh stub: HTTP 502: Bad Gateway");
-  const pull = find(argv[2]);
-  pull.title = flag(argv, "--title") ?? pull.title;
-  const body = flag(argv, "--body-file");
-  if (body) pull.body = fs.readFileSync(body, "utf8");
+  if (fields.title !== undefined) pull.title = fields.title;
+  if (fields.body !== undefined) pull.body = fields.body;
   save(state);
-} else if (argv[1] === "view") {
-  const pull = find(argv[2]);
-  const everything = {
-    number: pull.number, url: pull.url, title: pull.title, body: pull.body,
-    baseRefName: pull.base, state: pull.state, headRefOid: git("rev-parse", "refs/heads/" + pull.branch),
-    mergedAt: pull.mergedAt ?? null, mergeCommit: pull.mergeCommit ? { oid: pull.mergeCommit } : null
-  };
-  const asked = (flag(argv, "--json") ?? "").split(",").filter(Boolean);
-  // GH_STUB_VIEW_FAILS: GitHub cannot be reached for a merged pull request's
-  // merge commit, so a test can say what a failed read does after a merge.
-  if (process.env.GH_STUB_VIEW_FAILS && pull.state === "MERGED" && asked.includes("mergeCommit")) {
-    die("gh stub: HTTP 502: Bad Gateway");
-  }
-  process.stdout.write(JSON.stringify(Object.fromEntries(asked.map((field) => [field, everything[field]]))) + "\\n");
-} else if (argv[1] === "merge") {
-  const pull = find(argv[2]);
-  const head = git("rev-parse", "refs/heads/" + pull.branch);
-  const asked = flag(argv, "--match-head-commit");
-  if (asked && asked !== head) die("gh stub: " + pull.branch + " heads at " + head + ", not " + asked);
+  print(rest(pull));
+} else if (method === "PUT" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)\\/merge$/.exec(endpoint))) {
+  const pull = byNumber(match[1]);
+  if (pull.state !== "OPEN") die("gh stub: Pull Request is not mergeable (HTTP 405)");
+  const head = headOf(pull);
+  if (fields.sha && fields.sha !== head) die("gh stub: Head branch was modified. Review and try the merge again. (HTTP 409)");
   // GH_STUB_UNDER_MERGE: a commit pushed to the base after the ship last looked
   // and before GitHub squashed, so the squash lands on top of it.
   if (process.env.GH_STUB_UNDER_MERGE) git("update-ref", "refs/heads/" + pull.base, process.env.GH_STUB_UNDER_MERGE);
-  // A squash merge by default: one commit on the base carrying the merged tree,
-  // so a base that has already taken another ship's change keeps it. With
-  // --merge, a merge commit whose second parent is the head, as GitHub makes
-  // one; a stub that squashed whatever it was asked would pass a plan merged as
-  // a squash.
+  // A squash by default: one commit on the base carrying the merged tree, so a
+  // base that has already taken another ship's change keeps it. With
+  // merge_method=merge, a merge commit whose second parent is the head, as
+  // GitHub makes one; a stub that squashed whatever it was asked would pass a
+  // plan merged as a squash.
+  const asMerge = fields.merge_method === "merge";
   const base = git("rev-parse", "refs/heads/" + pull.base);
   const tree = git("merge-tree", "--write-tree", base, head);
-  const parents = argv.includes("--merge") ? ["-p", base, "-p", head] : ["-p", base];
+  const parents = asMerge ? ["-p", base, "-p", head] : ["-p", base];
   const merged = execFileSync("git", ["-C", origin, "commit-tree", tree, ...parents, "-m", pull.title], {
     encoding: "utf8",
     env: {
@@ -344,12 +344,20 @@ if (argv[1] === "create") {
   }).trim();
   git("update-ref", "refs/heads/" + pull.base, merged);
   pull.state = "MERGED";
-  pull.method = argv.includes("--merge") ? "merge" : "squash";
+  pull.method = asMerge ? "merge" : "squash";
   pull.mergeCommit = merged;
   pull.mergedAt = new Date().toISOString();
   save(state);
-  process.stdout.write("Merged pull request #" + pull.number + "\\n");
-} else if (argv[1] === "checks") {
+  print({ sha: merged, merged: true, message: "Pull Request successfully merged" });
+} else if (method === "POST" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/actions\\/runs\\/(\\d+)\\/rerun-failed-jobs$/.exec(endpoint))) {
+  // Recorded beside the state file, so that GH_STUB_CHECKS_AFTER_RERUN answers
+  // the checks from then on — or refused, with GH_STUB_RERUN_FAILS.
+  if (process.env.GH_STUB_RERUN_FAILS) die("gh stub: run " + match[1] + " cannot be rerun");
+  fs.appendFileSync(statePath + ".rerun", match[1] + "\\n");
+  process.exit(0);
+} else if (method === "GET" && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/commits\\/[^/]+\\/status$/.test(endpoint)) {
+  print({ state: "pending", statuses: [], total_count: 0 });
+} else if (method === "GET" && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/commits\\/[^/]+\\/check-runs$/.test(endpoint) && !params.has("check_name")) {
   // GH_STUB_ON_CHECKS: a shell command run the first time checks are asked
   // for, so a test can have something happen elsewhere — another plan landing —
   // while a ship waits for its pull request's checks.
@@ -363,21 +371,42 @@ if (argv[1] === "create") {
     }
   }
   // No workflow runs for this pull request: nothing registered — unless
-  // GH_STUB_CHECKS names the rows to answer with. GH_STUB_CHECKS_BY_CALL is a
-  // JSON array of answers, one per call in turn and the last one repeated, so a
-  // test can have checks appear only after an empty first answer.
+  // GH_STUB_CHECKS names the rows to answer with, in the shape \`gh pr checks\`
+  // printed them. GH_STUB_CHECKS_BY_CALL is a JSON array of answers, one per
+  // call in turn and the last one repeated, so a test can have checks appear
+  // only after an empty first answer.
+  let rows;
   if (process.env.GH_STUB_CHECKS_AFTER_RERUN && fs.existsSync(statePath + ".rerun")) {
-    process.stdout.write(process.env.GH_STUB_CHECKS_AFTER_RERUN + "\\n");
+    rows = JSON.parse(process.env.GH_STUB_CHECKS_AFTER_RERUN);
   } else if (process.env.GH_STUB_CHECKS_BY_CALL) {
     const answers = JSON.parse(process.env.GH_STUB_CHECKS_BY_CALL);
     const counter = statePath + ".checks-calls";
     const call = fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0;
     fs.writeFileSync(counter, String(call + 1));
-    process.stdout.write(JSON.stringify(answers[Math.min(call, answers.length - 1)]) + "\\n");
+    rows = answers[Math.min(call, answers.length - 1)];
   } else {
-    process.stdout.write((process.env.GH_STUB_CHECKS ?? "[]") + "\\n");
+    rows = JSON.parse(process.env.GH_STUB_CHECKS ?? "[]");
   }
-} else die("gh stub: unsupported command " + argv.join(" "));
+  const running = new Set(["PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED"]);
+  const runs = rows.map((row) => (running.has(row.state)
+    ? { name: row.name, status: row.state.toLowerCase(), conclusion: null, details_url: row.link, completed_at: row.completedAt ?? null }
+    : { name: row.name, status: "completed", conclusion: String(row.state).toLowerCase(), details_url: row.link, completed_at: row.completedAt ?? null }));
+  print({ total_count: runs.length, check_runs: runs });
+} else {
+  // The repository's merge settings and other reads, from GH_STUB_API when a
+  // test names an answer for the endpoint — { body } to print, or { error } to
+  // fail with — and otherwise a repository that allows merge commits and
+  // protects nothing.
+  if (method !== "GET") die("gh stub: unsupported " + method + " " + target);
+  const answers = (() => { try { return JSON.parse(fs.readFileSync(process.env.GH_STUB_API, "utf8")); } catch { return {}; } })();
+  const fallback = target === "repos/{owner}/{repo}" ? { body: { allow_merge_commit: true } }
+    : target.startsWith("repos/{owner}/{repo}/rules/branches/") ? { body: [] }
+    : target.endsWith("/protection") ? { error: "gh: Branch not protected (HTTP 404)" }
+    : { error: "gh stub: unknown endpoint " + target };
+  const answer = answers[target] ?? fallback;
+  if (answer.error) die(answer.error);
+  print(answer.body);
+}
 `;
 
 // `quietPath`'s bin directory with that `gh` in it, and the environment the two
@@ -390,7 +419,7 @@ export function mergingEnv(dir) {
     `#!/bin/sh\nexec ${process.execPath} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 });
   return {
     PATH, GH_STUB_ORIGIN: path.join(dir, "origin.git"), GH_STUB_STATE: path.join(dir, "pulls.json"),
-    GH_STUB_LOG: path.join(dir, "gh-calls.jsonl"), GH_STUB_API: path.join(dir, "gh-api.json")
+    GH_STUB_LOG: path.join(dir, "gh-calls.jsonl"), GH_STUB_API: path.join(dir, "gh-api.json"), GH_REPO: STUB_REPO
   };
 }
 
@@ -474,6 +503,51 @@ export const onOrigin = (origin, branch) =>
 
 export const ghCalls = (env) => (fs.existsSync(env.GH_STUB_LOG)
   ? fs.readFileSync(env.GH_STUB_LOG, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+// The repository every stubbed `gh api` call names, through GH_REPO: a test's
+// origin is a local bare repository, whose path names no GitHub repository.
+export const STUB_REPO = "tagteam-test/stub";
+
+// One logged `gh api` call as { method, endpoint, query, fields }, the stub's
+// repository written as the placeholder, or null for any other command.
+export function restOf(argv) {
+  if (argv[0] !== "api" || argv[1] !== "-X") return null;
+  const prefix = `repos/${STUB_REPO}`;
+  const target = argv[3] === prefix ? "repos/{owner}/{repo}"
+    : argv[3].startsWith(`${prefix}/`) ? `repos/{owner}/{repo}/${argv[3].slice(prefix.length + 1)}` : argv[3];
+  const [endpoint, query = ""] = target.split("?");
+  const fields = {};
+  for (let index = 4; index < argv.length; index += 1) {
+    if (argv[index] === "-f" || argv[index] === "-F") {
+      const [key, ...value] = argv[++index].split("=");
+      fields[key] = value.join("=");
+    } else if (argv[index] === "-H") index += 1;
+  }
+  return { method: argv[2], endpoint, target, query: new URLSearchParams(query), fields };
+}
+export const restCalls = (env) => ghCalls(env).map(restOf).filter(Boolean);
+// The calls a test asks after, by what they do.
+export const isMergeCall = (call, number) => call?.method === "PUT"
+  && new RegExp(`^repos/\\{owner\\}/\\{repo\\}/pulls/${number ?? "\\d+"}/merge$`).test(call.endpoint);
+export const isChecksCall = (call) => call?.method === "GET" && /\/commits\/[^/]+\/check-runs$/.test(call.endpoint) && !call.query.has("check_name");
+export const isRerunCall = (call) => call?.method === "POST" && /\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(call.endpoint);
+export const isCreateCall = (call) => call?.method === "POST" && call.endpoint === "repos/{owner}/{repo}/pulls";
+export const isEditCall = (call) => call?.method === "PATCH" && /^repos\/\{owner\}\/\{repo\}\/pulls\/\d+$/.test(call.endpoint);
+
+// What each logged call did, in order — create, edit, merge, rerun, checks,
+// read — for a test that says one came before another.
+export const callKinds = (env) => restCalls(env).map((call) => (isCreateCall(call) ? "create" : isEditCall(call) ? "edit"
+  : isMergeCall(call) ? "merge" : isRerunCall(call) ? "rerun" : isChecksCall(call) ? "checks" : "read"));
+// A read of what GitHub holds beyond the pull requests and their checks: the
+// repository's settings and rules, a commit, a job — what used to be the only
+// \`gh api\` calls.
+export const isOtherRead = (call) => call?.method === "GET" && call.endpoint !== "user"
+  && !/^repos\/\{owner\}\/\{repo\}\/pulls(\/|$)/.test(call.endpoint) && !isChecksCall(call) && !/\/commits\/[^/]+\/status$/.test(call.endpoint);
+// What a person merging on GitHub sends: the stub's merge of pull request
+// \`number\`, pinned to \`sha\` when one is given.
+export const ghMergeByHand = (env, number, { method = "squash", sha } = {}) => spawnSync("gh",
+  ["api", "-X", "PUT", `repos/${STUB_REPO}/pulls/${number}/merge`, "-f", `merge_method=${method}`, ...(sha ? ["-f", `sha=${sha}`] : [])],
+  { encoding: "utf8", env: { ...process.env, ...env } });
 
 export const pullsOf = (env) => JSON.parse(fs.readFileSync(env.GH_STUB_STATE, "utf8")).pulls;
 export const trainOf = (shipDir) => JSON.parse(fs.readFileSync(path.join(shipDir, "train.json"), "utf8"));

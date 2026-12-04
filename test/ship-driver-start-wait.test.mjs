@@ -13,14 +13,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { git, ship, write, driveToPublishable, stagePlan, ghCalls, pullsOf, shipThrough,
-  A_CHANGE, approveFinish } from "./ship-stage.mjs";
+import { git, ship, write, driveToPublishable, stagePlan, pullsOf, shipThrough,
+  A_CHANGE, approveFinish, restCalls, isChecksCall } from "./ship-stage.mjs";
 
 // --- the start wait: checks that take a while to appear on a pull request ----
 
 const PR_WORKFLOW = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
 const PASSING = JSON.stringify([{ name: "test", state: "SUCCESS", bucket: "pass", link: "https://example.invalid/run/1" }]);
-const checksAsked = (env) => ghCalls(env).filter((argv) => argv[0] === "pr" && argv[1] === "checks").length;
+const checksAsked = (env) => restCalls(env).filter(isChecksCall).length;
 const publishA = (staged, env = staged.env) =>
   ship("publish", staged.plan, ["--spec", "01-a", "--title", "Ship 01-a", "--body", staged.body], env);
 const editConfig = ({ configPath }, change) => {
@@ -142,7 +142,7 @@ test("no start wait without a pull-request workflow, with ciStartWaitSec 0, or w
     assert.equal(published.status, 0, `${name}: ${published.stderr}`);
     // The call count, and not only the status: a hidden wait would still end
     // in not-run.
-    assert.equal(checksAsked(env), asked, `${name}: gh pr checks was asked ${checksAsked(env)} times`);
+    assert.equal(checksAsked(env), asked, `${name}: the checks were asked ${checksAsked(env)} times`);
     assert.doesNotMatch(published.json.say.join("\n"), /for checks to start/, `${name}: a start wait was announced`);
     const finished = ship("finish", staged.plan, ["--spec", "01-a"], env);
     // A one-spec plan lands on the base, so each stops for that as well.

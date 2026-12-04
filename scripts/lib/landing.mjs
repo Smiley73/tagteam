@@ -1,6 +1,6 @@
 // Whether the change that was reviewed is the change that will land.
 //
-// `--match-head-commit` pins the commit that merges; it says nothing about what
+// The merge request's `sha` pins the commit that merges; it says nothing about what
 // that commit is merged *into*. When `origin/<base>` moves between the review and
 // the merge — an earlier spec of the same train landing, a person pushing
 // something unrelated — the result is a combination nobody looked at, and the

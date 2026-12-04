@@ -7,8 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { git, ship, write, outputOf, arriveAll, findings, stagePlan, pullsOf, factsFileOf } from "./ship-stage.mjs";
+import { git, ship, write, outputOf, arriveAll, findings, stagePlan, pullsOf, factsFileOf, ghMergeByHand } from "./ship-stage.mjs";
 import { driveToRecurrence } from "./ship-driver-shared.mjs";
 import { PLAN_BODY, landingRecordOf, planPullOf, stageClean, toDialog } from "./ship-plan-landing-shared.mjs";
 import { enterMerge, entriesOf, failingInPlan, pendingLine, readLedger } from "../scripts/lib/ledger.mjs";
@@ -105,8 +104,7 @@ test("an accept the carry rule refuses records nothing, finish stops on the open
   assert.ok(!pullsOf(env).some((pull) => pull.state === "MERGED"));
   assert.deepEqual(readLedger(shipDir).entries, []);
 
-  const merged = spawnSync(process.execPath, [path.join(dir, "gh-stub.mjs"), "pr", "merge", "1", "--squash", "--match-head-commit", state().candidateOid],
-    { encoding: "utf8", env: { ...process.env, ...env } });
+  const merged = ghMergeByHand(env, 1, { sha: state().candidateOid });
   assert.equal(merged.status, 0, merged.stderr);
   const adopted = run("finish");
   assert.match(adopted.json.say.join("\n"), /01-a was found merged into plan\/demo/);

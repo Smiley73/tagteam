@@ -11,8 +11,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { git, ship, write, driveToPublishable, stagePlan, ghCalls, pullsOf, shipThrough, commitToMain, arriveAll,
-  outputOf, A_CHANGE, approveFinish } from "./ship-stage.mjs";
+import { git, ship, write, driveToPublishable, stagePlan, pullsOf, shipThrough, commitToMain, arriveAll,
+  outputOf, A_CHANGE, approveFinish, restCalls, isRerunCall, isMergeCall, callKinds } from "./ship-stage.mjs";
 
 const PR_WORKFLOW = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
 const BODY = "## Summary\nSubtracts.\n\n## What you can now do\nSubtract two numbers.\n\n## Risk\n\nNothing known.\n";
@@ -23,7 +23,7 @@ const LATER_RED = JSON.stringify([row("FAILURE", "fail", ACTIONS, "2999-01-01T00
 const GREEN = JSON.stringify([row("SUCCESS", "pass", ACTIONS, "2999-01-01T00:00:00Z")]);
 const RUNNING = JSON.stringify([row("IN_PROGRESS", "pending", ACTIONS, "0001-01-01T00:00:00Z")]);
 
-const reruns = (env) => ghCalls(env).filter((argv) => argv[0] === "run" && argv[1] === "rerun");
+const reruns = (env) => restCalls(env).filter(isRerunCall);
 const retriesIn = (shipDir, round = 1) => {
   const dir = path.join(shipDir, "01-a", "rounds", String(round), "retries");
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => /^(verify|landing|ci)-[0-9a-f]+(-[0-9a-f]+|-command-\d+)?\.json$/.test(name)) : [];
@@ -104,8 +104,8 @@ test("a disclosure a person edits out of the pull request on GitHub is sent agai
   assert.match(merged.json.say.join("\n"), /Sent pull request #1's body again, now saying under Risk: - The verify command/);
   assert.equal(state().state, "merged");
   assert.match(pullsOf(env)[0].body, disclosure, "the pull request merged without the line a person edited out");
-  const calls = ghCalls(env).map((argv) => argv.slice(0, 2).join(" "));
-  assert.ok(calls.lastIndexOf("pr edit") < calls.indexOf("pr merge"), calls.join(", "));
+  const calls = callKinds(env);
+  assert.ok(calls.lastIndexOf("edit") < calls.indexOf("merge"), calls.join(", "));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -248,7 +248,7 @@ test("a failed Actions check is rerun once; its pass is recorded, the body is se
   const { state } = driveToPublishable(staged, "01-a", "app.js", A_CHANGE, env);
   const published = publishA(staged, { ...env, GH_STUB_CHECKS: STALE_RED, GH_STUB_CHECKS_AFTER_RERUN: GREEN });
   assert.equal(published.status, 0, published.stderr);
-  assert.deepEqual(reruns(env), [["run", "rerun", "123", "--failed"]]);
+  assert.deepEqual(reruns(env).map((call) => call.endpoint), ["repos/{owner}/{repo}/actions/runs/123/rerun-failed-jobs"]);
   assert.equal(state().gates.ci.status, "passed");
   assert.match(published.json.next, /finish --plan .* --spec 01-a$/);
   assert.match(pullsOf(env)[0].body, /- The check `test` failed on this pull request, then passed when rerun on the same commit \([0-9a-f]{12}\)\./);
@@ -257,8 +257,8 @@ test("a failed Actions check is rerun once; its pass is recorded, the body is se
   assert.deepEqual(finished.json.approvals, ["straight-to-base"]);
   approveFinish(plan, "01-a", env);
   assert.equal(state().state, "merged");
-  const calls = ghCalls(env).map((argv) => argv.slice(0, 2).join(" "));
-  assert.ok(calls.lastIndexOf("pr edit") > calls.indexOf("run rerun") && calls.lastIndexOf("pr edit") < calls.indexOf("pr merge"),
+  const calls = callKinds(env);
+  assert.ok(calls.lastIndexOf("edit") > calls.indexOf("rerun") && calls.lastIndexOf("edit") < calls.indexOf("merge"),
     `the body was not sent again between the rerun and the merge: ${calls.join(", ")}`);
   assert.equal(reruns(env).length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -305,7 +305,7 @@ test("a failed check is rerun only once the rest of its workflow run has finishe
 
   const settled = ship("checks", plan, ["--spec", "01-a"], { ...env, GH_STUB_CHECKS: done, GH_STUB_CHECKS_AFTER_RERUN: GREEN });
   assert.equal(settled.status, 0, settled.stderr);
-  assert.deepEqual(reruns(env), [["run", "rerun", "123", "--failed"]]);
+  assert.deepEqual(reruns(env).map((call) => call.endpoint), ["repos/{owner}/{repo}/actions/runs/123/rerun-failed-jobs"]);
   assert.equal(state().gates.ci.status, "passed");
   assert.match(pullsOf(env)[0].body, /- The check `lint` failed on this pull request, then passed when rerun on the same commit/);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -412,14 +412,14 @@ test("a landing check whose verify fails once on the moved base sends the body a
   assert.match(refused.json.ask, /could not be sent again, so nothing was merged/);
   assert.equal(pullsOf(env)[0].state, "OPEN");
   assert.notEqual(state().state, "merged");
-  assert.ok(!ghCalls(env).some((argv) => argv[0] === "pr" && argv[1] === "merge"), "merge.mjs ran while the body lacked a disclosure");
+  assert.ok(!restCalls(env).some((call) => isMergeCall(call)), "merge.mjs ran while the body lacked a disclosure");
 
   const merged = ship("finish", plan, ["--spec", "01-a"], env);
   assert.equal(merged.status, 0, merged.stderr);
   assert.equal(state().state, "merged", merged.stdout);
   assert.match(pullsOf(env)[0].body, /- The verify command `.*` failed on this change merged onto main as it stood at [0-9a-f]{12}, then passed when run again on the same merge \(commit [0-9a-f]{12}\)\./);
-  const calls = ghCalls(env).map((argv) => argv.slice(0, 2).join(" "));
-  assert.ok(calls.lastIndexOf("pr edit") < calls.indexOf("pr merge"), calls.join(", "));
+  const calls = callKinds(env);
+  assert.ok(calls.lastIndexOf("edit") < calls.indexOf("merge"), calls.join(", "));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

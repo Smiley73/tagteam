@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { git, root, ship, write, findings, major, driveToPublishable, stagePlan, ghCalls, pullsOf, trainOf, outputOf, arriveAll, A_CHANGE, B_CHANGE, reviewWholePlan, stageMerged, commitToMain, UNRELATED } from "./ship-stage.mjs";
+import { git, root, ship, write, findings, major, driveToPublishable, stagePlan, pullsOf, trainOf, outputOf, arriveAll, A_CHANGE, B_CHANGE, reviewWholePlan, stageMerged, commitToMain, UNRELATED, restCalls, isMergeCall } from "./ship-stage.mjs";
 import { driveToRecurrence } from "./ship-driver-shared.mjs";
 import { landingRecordOf, toDialog } from "./ship-plan-landing-shared.mjs";
 import { readKnown } from "../scripts/lib/verify-base.mjs";
@@ -191,7 +191,7 @@ test("off a plan branch a command that fails with and without the change stops t
   const approved = ship("finish", plan, ["--spec", "01-a", "--approve", "owner@example.com"], env);
   assert.equal(approved.status, 0, approved.stderr);
   assert.notEqual(state().state, "merged", "an approval merged a command that fails without the change");
-  assert.ok(!ghCalls(env).some((argv) => argv[0] === "pr" && argv[1] === "merge"), "gh was asked to merge");
+  assert.ok(!restCalls(env).some((call) => isMergeCall(call)), "gh was asked to merge");
 
   // The same candidate looked at again pays for no second base run: the base's result is the plan's record of that command on that commit.
   const base = state().baseOid;
