@@ -799,8 +799,6 @@ export function reviewOpenLifts(state, config) {
   const open = Array.isArray(review?.open) ? review.open : [];
   if (!onPlanBranch(state, config) || review?.status !== "open" || open.length === 0) return false;
   if (open.some((finding) => finding.severity === "blocking")) return false;
-  // A `trustClaim` finding needs a person's accept even in the pull request's
-  // text, and a carry never covers one: see `carryRefusal`.
   const code = open.filter((finding) => !isPullRequestFinding(finding) || finding.trustClaim === true);
   if (code.length === 0) return true;
   const accept = state[ACCEPT];

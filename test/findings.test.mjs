@@ -521,11 +521,6 @@ test("the fixer's brief holds the gating findings only, across every lens", asyn
   assert.match(result.stdout, /fix .*to-fix\.json \(2 finding\(s\)\)/);
 });
 
-// A claim in copy about how a visitor's data is protected that the product does
-// not keep. One was rated minor by the lens that saw it, never reached a fixer
-// and shipped under Risk; the collector now raises any finding marked
-// `trustClaim` to major, whatever lens filed it, and a plain wording nit beside
-// it stays minor.
 test("a security or privacy overclaim in copy is collected as major and sent to a fixer, and a wording nit stays minor", async () => {
   const { spawnSync } = await import("node:child_process");
   const fixture = (lens) => JSON.parse(

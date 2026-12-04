@@ -69,12 +69,6 @@ export function awaitedByUnmerged(unit, specs, merged) {
  * `blocking`, never one marked `trustClaim`; and a `major` code finding only when
  * nothing unmerged waits on the spec, because a spec built on top of it would
  * build on the defect — a rule `mergeWithOpenFindings` waives.
- *
- * A `trustClaim` finding says text a person reads misstates how their data is
- * protected, or that the documents its claims must trace to could not be
- * reached. Carried, it would merge unasked and surface only as a line under the
- * plan's Risk, which is exactly how one such claim shipped; so it waits for a
- * person, whatever its scope and whatever `mergeWithOpenFindings` says.
  */
 export function carryRefusal(finding, { spec, state, config, specs, merged }) {
   if (!onPlanBranch(state, config)) return "it does not merge into a plan branch";

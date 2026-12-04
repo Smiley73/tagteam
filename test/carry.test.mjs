@@ -67,9 +67,6 @@ test("mergeWithOpenFindings applies to a plan's own spec on its plan branch, and
   assert.equal(mergesWithOpenFindings({ ...PLAN, spec: "plan-followup-1" }, config), false);
 });
 
-// A claim in text a person reads that misstates how their data is protected,
-// or that could not be checked against the documents the spec names. Carried,
-// it merged unasked and surfaced only as a Risk line; it now waits for a person.
 test("a trustClaim finding is never carried, whatever its scope or the setting", () => {
   const all = ["01-a", "02-b", "03-c"];
   const marked = (severity, scope) => ({ ...finding(severity, scope), trustClaim: true });

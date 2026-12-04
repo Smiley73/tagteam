@@ -186,14 +186,6 @@ export function fillMarks(parsed) {
  * A finding as it is recorded with its `trustClaim` mark read: kept only when
  * it is yes, and a `minor` or `nit` marked yes raised to `major`, with the
  * severity it was given kept as `raisedFrom`.
- *
- * A claim in text a person reads about how their data is protected — where it
- * is kept, whether it is encrypted, who sees it — that is false or stronger
- * than the product supports misleads every reader about something they act on.
- * Left to each lens's own sense of severity, one such claim was rated minor,
- * never reached a fixer and shipped under Risk. Any lens may mark one, so the
- * floor is applied here, once, whatever lens raised it; the shared review
- * guidance says when to mark it.
  */
 export function recordTrustClaim(finding) {
   const { trustClaim, ...rest } = finding;

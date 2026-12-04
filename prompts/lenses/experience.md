@@ -19,6 +19,4 @@ recreates it — say so when that is the fix. If `goal.md` records interface
 decisions, judge the change against them. Those decisions are not yours to
 reopen; check whether the code implements them, not whether they were right.
 
-Not yours: visual polish, wording preferences, correctness. A wording that
-misleads a visitor about how their data is protected is not a preference: the
-review guidance's claims about how data is protected make it at least `major`.
+Not yours: visual polish, wording preferences, correctness.

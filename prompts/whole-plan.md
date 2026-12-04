@@ -35,7 +35,7 @@ does: the interaction is usually between a line in the diff and a line it calls.
 ## What is not a finding here
 
 A defect inside one spec that its own panel could have seen is not yours unless
-it is also an interaction, or one of the claims *Severity* below makes yours: it was reviewed, and raising it again here reviews it
+it is also an interaction: it was reviewed, and raising it again here reviews it
 twice. Style, naming and structure are not yours. Something a later deliverable
 of the plan is described as doing is not missing yet.
 
@@ -55,21 +55,13 @@ this check is clean. `minor` or `nit` for anything weaker; those are recorded
 and nothing is fixed for them. If you cannot name how two specs fail together,
 it is not a finding at this level.
 
-One kind of finding is yours whether or not two specs meet in it, the exception
-to everything above that says only interactions are: what
-`prompts/review.md` calls a claim about how data is protected. Text a person
-reads anywhere in the plan's combined change — a page, UI copy, an image or
-mockup, documentation, metadata — that claims something about security,
-privacy, encryption, where data is kept, who it is shared with, tracking or
-compliance, and is false or stronger than the product supports, is at least
-`major`, with `trustClaim` set to `true`, even when a spec's panel read it and
-let it pass: a plan whose change carries one is not clean. The same holds for a
-claim that contradicts the documents the plan's goal or a spec names as the
-source for its claims, and for those documents being out of your reach, which
-you file as `prompts/review.md` says: an unmet requirement, not a note for the
-plan's Risk section. Such a finding is never carried into the plan branch
-unasked, so one in the ledger is there because a person accepted it: judge it
-there, and do not file it again.
+The one exception to "only interactions": the claims `prompts/review.md`
+describes under *Claims about how data is protected* and *When the spec names
+sources for its claims* are yours anywhere in the plan's change, even when a
+spec's panel let one pass. File each as that file says, at least `major` with
+`trustClaim` set to `true`: a plan whose change carries one is not clean. One
+already in the ledger is there because a person accepted it: judge it there,
+and do not file it again.
 
 Write your findings as `prompts/review.md` says, with `lens` set to the lens
 name you were given and `candidate` to the exact commit you were given. You
