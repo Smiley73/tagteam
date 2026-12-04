@@ -5175,7 +5175,7 @@ async function collect(options) {
     say.push(`${deletions.length} deletion(s) the economy reviewer asked for are handed over and nothing about the code gates: one tidy fixer is sent for them before the fresh pass. No fix round is spent on it.`);
   }
   const next = churn.auto || churn.setting ? "redesign" : deletions.length > 0 ? "tidy" : routeAfterCollect(ctx, id, round.round);
-  if (next === "fix" && (review.open ?? []).length > 0 && review.open.every((finding) => finding.raisedFrom)) {
+  if (next === "fix" && (review.open ?? []).length > 0 && review.open.every((finding) => finding.raisedFrom && finding.trustClaim !== true)) {
     say.push("A reproduction is the only thing open, and it opens the fix round: it was minor until the adversary ran it.");
   }
   emit({

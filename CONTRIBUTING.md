@@ -66,5 +66,6 @@ regenerate.
 
 Open the pull request against `main` from a branch. Write its description the way
 [AGENTS.md](AGENTS.md) says. Run `npm test` and have it pass before you open the
-pull request. A change a user of the plugin would notice adds a bullet under
-`## Unreleased` in [CHANGELOG.md](CHANGELOG.md).
+pull request. A change a user of the plugin would notice bumps the patch version
+in `package.json` and `.claude-plugin/` and adds a short bullet under a
+`## <version>` heading for it in [CHANGELOG.md](CHANGELOG.md).

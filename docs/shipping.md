@@ -103,6 +103,20 @@ run out the pull request stops with the findings on it and says so. The one way
 past that limit without raising it is a person's answer to the question below,
 once per cycle.
 
+Only blocking and major findings go to a fixer; minor and nit ones are recorded
+and listed. One kind is never left minor: text a person reads — a page, a
+mockup, documentation, metadata — that claims more about security, privacy,
+encryption, where data is kept, who it is shared with, tracking or compliance
+than the product supports. Whichever reviewer raises it, the adversary and the
+whole-plan check included, it counts as at least major and goes to a fixer.
+When a spec says its claims must trace to named documents, reviewers check
+them and raise a contradiction as major the same way; if no reviewer can reach
+those documents, that is raised as an unmet requirement. A finding of either
+kind that is still open never merges with nobody asked: `carry` and
+`mergeWithOpenFindings` do not cover it, even when it is about the pull
+request's own text, so the spec waits for you instead of shipping it under
+Risk. Ordinary wording findings stay minor.
+
 The rounds also watch for two patterns no single round can see. One is the same
 file drawing a new blocking or major finding three or more rounds running, each
 repair opening the next case. The other is new blocking or major findings

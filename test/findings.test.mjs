@@ -521,6 +521,83 @@ test("the fixer's brief holds the gating findings only, across every lens", asyn
   assert.match(result.stdout, /fix .*to-fix\.json \(2 finding\(s\)\)/);
 });
 
+test("a security or privacy overclaim in copy is collected as major and sent to a fixer, and a wording nit stays minor", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const fixture = (lens) => JSON.parse(
+    fs.readFileSync(path.join(root, "test", "fixtures", "trust-claim", `${lens}.json`), "utf8").replaceAll("CANDIDATE", OID)
+  );
+  const { dir: roundDir, findings, out } = round({ "experience.json": fixture("experience"), "docs.json": fixture("docs") });
+  const result = spawnSync("node", [
+    path.join(root, "scripts", "collect-findings.mjs"),
+    "--dir", findings, "--candidate", OID, "--expect", "experience,docs", "--round", "1", "--out", out
+  ], { encoding: "utf8" });
+  assert.equal(result.status, 1, result.stderr);
+
+  const collected = JSON.parse(fs.readFileSync(out, "utf8"));
+  assert.equal(collected.status, "open");
+  const byLens = Object.fromEntries(collected.findings.map((entry) => [entry.lens, entry]));
+  assert.equal(byLens.experience.severity, "major");
+  assert.equal(byLens.experience.raisedFrom, "minor");
+  assert.equal(byLens.experience.trustClaim, true);
+  assert.equal(byLens.docs.severity, "minor");
+  assert.equal(Object.hasOwn(byLens.docs, "trustClaim"), false);
+  assert.equal(Object.hasOwn(byLens.docs, "raisedFrom"), false);
+
+  const toFix = JSON.parse(fs.readFileSync(path.join(roundDir, "to-fix.json"), "utf8"));
+  assert.deepEqual(toFix.findings.map((entry) => [entry.id, entry.severity]), [["1.experience.1", "major"]]);
+  assert.match(result.stdout, /1 major, 1 minor/);
+});
+
+test("an overclaim the economy lens filed as a minor deletion is a major finding for the fixer, not a declinable deletion", () => {
+  const target = dir({
+    "economy.json": lensFile("economy", [
+      finding({ severity: "minor", title: "remove the On-device encryption card", fix: "delete the card", trustClaim: true }),
+      finding({ severity: "minor", title: "unused helper", fix: "delete it" })
+    ])
+  });
+  const result = collect({ dir: target, candidate: OID, expect: ["economy"], schemaPath: FINDINGS_SCHEMA, round: 1, deletionLens: "economy" });
+  const byTitle = Object.fromEntries(result.findings.map((entry) => [entry.title, entry]));
+  assert.equal(byTitle["remove the On-device encryption card"].severity, "major");
+  assert.equal(Object.hasOwn(byTitle["remove the On-device encryption card"], "deletion"), false);
+  assert.equal(byTitle["unused helper"].deletion, true);
+  assert.deepEqual(result.open.map((entry) => entry.title), ["remove the On-device encryption card"]);
+});
+
+test("a trustClaim mark raises a nit too, leaves a gating finding's severity alone, and a file without the mark reads it as no", () => {
+  const target = dir({
+    "security.json": lensFile("security", [
+      finding({ severity: "nit", title: "says nothing leaves the machine", trustClaim: true }),
+      finding({ severity: "blocking", title: "says every route checks for forgery", trustClaim: true })
+    ]),
+    "correctness.json": lensFile("correctness", [finding({ severity: "minor", title: "unmarked" })])
+  });
+  const result = collect({ dir: target, candidate: OID, expect: ["security", "correctness"], schemaPath: FINDINGS_SCHEMA, round: 1 });
+  assert.deepEqual(result.missing, []);
+  const byTitle = Object.fromEntries(result.findings.map((entry) => [entry.title, entry]));
+  assert.equal(byTitle["says nothing leaves the machine"].severity, "major");
+  assert.equal(byTitle["says nothing leaves the machine"].raisedFrom, "nit");
+  assert.equal(byTitle["says every route checks for forgery"].severity, "blocking");
+  assert.equal(Object.hasOwn(byTitle["says every route checks for forgery"], "raisedFrom"), false);
+  assert.equal(byTitle.unmarked.severity, "minor");
+  assert.equal(result.open.length, 2);
+});
+
+test("the adversary's fresh pass raises a minor overclaim it marks to a gating finding", () => {
+  const settled = settle({
+    review, dir: dir({}), candidate: NEW_OID, schemaPath: RECHECK_SCHEMA, round: 2,
+    ...adversary([
+      finding({ severity: "minor", title: "says your numbers stay yours", trustClaim: true }),
+      finding({ severity: "minor", title: "wording" })
+    ])
+  });
+  const fromAdversary = settled.findings.filter((entry) => entry.lens === "adversary");
+  const raised = fromAdversary.find((entry) => entry.title === "says your numbers stay yours");
+  assert.equal(raised.severity, "major");
+  assert.equal(raised.gating, undefined);
+  assert.ok(settled.open.some((entry) => entry.id === raised.id), "the raised overclaim is open, so it goes to the next fixer");
+  assert.equal(fromAdversary.find((entry) => entry.title === "wording").severity, "minor");
+});
+
 test("only a minor or nit from the named lens, about the code and with a fix, is handed over as a deletion, and nothing else about the round changes", async () => {
   const { spawnSync } = await import("node:child_process");
   const deletion = (overrides = {}) => finding({ severity: "minor", title: "unused helper", fix: "delete the helper", ...overrides });

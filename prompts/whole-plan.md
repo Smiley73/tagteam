@@ -55,6 +55,14 @@ this check is clean. `minor` or `nit` for anything weaker; those are recorded
 and nothing is fixed for them. If you cannot name how two specs fail together,
 it is not a finding at this level.
 
+The one exception to "only interactions": the claims `prompts/review.md`
+describes under *Claims about how data is protected* and *When the spec names
+sources for its claims* are yours anywhere in the plan's change, even when a
+spec's panel let one pass. File each as that file says, at least `major` with
+`trustClaim` set to `true`: a plan whose change carries one is not clean. One
+already in the ledger is there because a person accepted it: judge it there,
+and do not file it again.
+
 Write your findings as `prompts/review.md` says, with `lens` set to the lens
 name you were given and `candidate` to the exact commit you were given. You
 are given no unfinished items to rule on, so write `rulings` as `[]`.

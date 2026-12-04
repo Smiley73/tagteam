@@ -66,3 +66,31 @@ test("mergeWithOpenFindings applies to a plan's own spec on its plan branch, and
   assert.equal(mergesWithOpenFindings({ ...PLAN, spec: "plan-fix-1" }, config), false);
   assert.equal(mergesWithOpenFindings({ ...PLAN, spec: "plan-followup-1" }, config), false);
 });
+
+test("a trustClaim finding is never carried, whatever its scope or the setting", () => {
+  const all = ["01-a", "02-b", "03-c"];
+  const marked = (severity, scope) => ({ ...finding(severity, scope), trustClaim: true });
+  for (const scope of ["code", "pull-request"]) {
+    assert.equal(carryEligible(marked("major", scope), on(B, all)), false, scope);
+    assert.equal(carryEligible(marked("major", scope), { ...on(B, all), config: { ...CONFIG, mergeWithOpenFindings: true } }), false, `${scope} with mergeWithOpenFindings`);
+  }
+  assert.equal(recommendation(marked("major", "code"), { addressed: false, goalConflict: false, eligible: carryEligible(marked("major", "code"), on(B, all)), carry: true }), "needs a person");
+});
+
+test("review-open does not lift for a trustClaim finding in the pull request's text, nor for a carry of one, and does for a person's accept", async () => {
+  const { reviewOpenLifts } = await import("../scripts/gates.mjs");
+  const OID = "c".repeat(40);
+  const config = { base: "main", carry: true, limits: { fixRounds: 1 } };
+  const stateWith = (open, accept = null) => ({
+    ...PLAN, spec: "02-b", candidateOid: OID, fixRoundsUsed: 1,
+    gates: { review: { candidateOid: OID, status: "open", open } },
+    ...(accept ? { accept: { candidateOid: OID, ...accept } } : {})
+  });
+  const body = { id: "1.docs.1", severity: "major", scope: "pull-request", file: null, title: "says all data is encrypted" };
+  assert.equal(reviewOpenLifts(stateWith([body]), config), true, "an unmarked pull request finding merges disclosed, as before");
+  assert.equal(reviewOpenLifts(stateWith([{ ...body, trustClaim: true }]), config), false);
+
+  const copy = { id: "1.experience.1", severity: "major", scope: "code", file: "Hero.astro", title: "On-device encryption", trustClaim: true };
+  assert.equal(reviewOpenLifts(stateWith([copy], { ids: [copy.id], mode: "carry", dependedOn: false }), config), false, "a carry never covers it");
+  assert.equal(reviewOpenLifts(stateWith([copy], { ids: [copy.id] }), config), true, "a person's accept does");
+});

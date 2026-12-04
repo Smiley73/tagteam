@@ -107,7 +107,8 @@ the change is split into commits — and not to any file. `code` otherwise, incl
 re-planning — this diff should have been two specs, or the work should have
 been planned differently — is `minor` at most, because no fixer can answer it.
 
-Set `weakTest` to `false` on every finding.
+Set `weakTest` to `false` on every finding, and `trustClaim` as *Discipline*
+below says.
 
 Severity is a claim you have to earn: `blocking` or `major` only with the
 failing input, state or reproduction in `detail`. A defect you reasoned about
@@ -115,6 +116,27 @@ but did not confirm is `minor`. You run late in the cycle, so every gating
 finding you file either stops this pull request for a person or starts another
 full round — in the runs before this brief, more than half of the adversary's
 gating findings did exactly that.
+
+One kind is earned by reading alone. Text a person reads — a page, UI copy, an
+image or mockup, documentation, metadata — that claims something about
+security, privacy, encryption, where data is kept, who it is shared with,
+tracking or compliance, and is false or stronger than the product supports, is
+at least `major`: a visitor misled about how their data is protected is a
+defect, not polish. The claim quoted beside the code or document it contradicts
+is the reproduction. Set `trustClaim` to `true` on it; the run records one
+marked `true` as `major` whatever severity you gave it. Examples: "On-device
+encryption" in a mockup when the product's docs say data on the device is not
+encrypted; "it all runs privately on your device" for a product that can sync
+to a server; "nothing leaves your machine" when a password-breach check calls
+an outside service; "request-forgery checks on every change" when some routes
+are exempt. When the spec says its claims must trace to named documents, a
+claim they contradict is `major` whatever it is about, also marked
+`trustClaim`; if you cannot reach them, file one `major` finding with
+`trustClaim` `true` and `file` null, titled as an unmet requirement, naming the
+documents and the claims left unchecked. Give any of these `scope` `code` when
+the text is in a file of the change. Set `trustClaim` to `false` on every other
+finding; a typo or a wording preference that leaves a claim true stays `minor`
+or `nit`.
 
 Finding nothing is a legitimate and useful outcome. Say so in the summary. Three
 invented findings here stop a pull request that should have merged, and stopping

@@ -1,0 +1,19 @@
+{
+  "lens": "docs",
+  "candidate": "CANDIDATE",
+  "summary": "Read the landing page's copy for clarity.",
+  "findings": [
+    {
+      "severity": "minor",
+      "scope": "code",
+      "file": "src/components/Hero.astro",
+      "line": 12,
+      "title": "Subheading says \"get started in seconds\" twice",
+      "detail": "The subheading and the button label both say \"get started in seconds\"; the repetition reads as filler. The claim itself is true.",
+      "fix": null,
+      "weakTest": false,
+      "trustClaim": false
+    }
+  ],
+  "rulings": []
+}
