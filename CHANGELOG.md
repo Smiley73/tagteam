@@ -2,63 +2,63 @@
 
 ## 0.14.15
 
-- A reviewer finding that a page, UI copy, a mockup, docs or metadata overstates security, privacy, encryption, where data is kept, data sharing, tracking or compliance now counts as at least major, whichever reviewer raised it, so it goes to a fixer instead of under Risk. The whole-plan check treats such a claim as not clean. When a spec says its claims must trace to named documents, a contradiction is major, and documents no reviewer can reach are reported as an unmet requirement. These findings never merge into a plan branch unasked: `carry` and `mergeWithOpenFindings` no longer cover them. Wording nits stay minor.
+- A false or overstated claim about security, privacy, encryption, where data is kept, data sharing, tracking or compliance — in a page, UI copy, a mockup, docs or metadata — is now always treated as a serious finding and fixed, not just listed under Risk. This applies to every reviewer, including the final check of a whole plan. When a spec says its claims must match named documents, contradictions are treated the same way, and documents no reviewer can reach are reported as an unmet requirement. Such findings never merge unattended. Wording nits stay minor.
 
 ## 0.14.14
 
-- Ship worktrees now live outside the repository, so build tools no longer pick up the main checkout's configuration (an Astro build failed with "Tsconfig not found"). They go in `$XDG_STATE_HOME/tagteam/worktrees`, `~/.local/state/tagteam/worktrees` or `%LOCALAPPDATA%\tagteam\worktrees`; the new `worktree.root` setting picks another folder outside the repository. An old in-repository worktree is moved on the next start. In `acceptEdits` mode, add the worktree folder to `permissions.additionalDirectories`.
+- Ship worktrees are now created outside the repository, so build tools inside them no longer pick up the main checkout's settings by mistake. You can choose another location. If you use the accept-edits permission mode, allow Claude Code access to the worktree folder.
 
 ## 0.14.13
 
-- A plan spec you merged by hand after pushing commits on top of the reviewed one is now recorded as merged instead of waiting forever. Your extra commits are listed as unreviewed: the whole-plan check reviews them and the plan's pull request lists them under Risk. A head that does not build on the reviewed commit stops the run with the command to record it anyway. A spec's finish now says which spec holds the whole-plan check back.
+- A plan spec you merged by hand after adding your own commits is now recorded as merged instead of waiting forever. Your extra commits are reviewed in the plan's final check and listed under Risk in the plan's pull request.
 
 ## 0.14.12
 
-- Ship and plan in Claude Code cloud sessions. All GitHub calls now use the REST API (`gh api`), since cloud sessions block GraphQL. A base branch that requires a merge queue now refuses the merge instead of queueing it, and GitHub Enterprise needs `GH_HOST` set.
+- Ship and plan from Claude Code cloud sessions. A base branch that requires a merge queue now refuses the merge instead of queueing it, and GitHub Enterprise needs its host configured.
 
 ## 0.14.11
 
-- `/tagteam:ship` and `/tagteam:plan` refuse to start while `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` names a model, since it overrides every agent's model. `/tagteam:configure` reports it.
-- `/tagteam:ship` checks up front whether Claude Code's Bash sandbox would block it, and if so stops with one sentence saying to turn the sandbox off, leaving nothing behind. `/tagteam:configure` runs the same check.
+- Ship and plan refuse to start when an environment setting would override the model every agent runs on, and say how to fix it.
+- Ship checks up front whether Claude Code's sandbox would block it, and stops with a clear message instead of failing part-way.
 
 ## 0.14.9
 
-- After plan approval, or when a ship stops between specs, you are offered "Start it" to launch the next `/tagteam:ship` session yourself: a new desktop-app session, or `claude --bg` in a terminal.
-- A ship that stops between specs now releases the plan, so the next `/tagteam:ship` in any session no longer asks whether an earlier run is still going.
+- After you approve a plan, or when a ship pauses between specs, you can have tagteam start the next ship session for you.
+- A ship that pauses between specs now releases the plan, so the next run no longer asks whether an earlier one is still going.
 
 ## 0.14.8
 
-- A hook replaces a mis-copied step answer with the saved one before the run sees it.
-- The README now leads with what tagteam does and treats Codex as optional. The long shipping, design and contributor notes moved to `docs/shipping.md`, `docs/architecture.md` and `CONTRIBUTING.md`.
-- New optional `docs` lens reviews documentation changes for accuracy, duplication and clarity. Add it with `/tagteam:configure`.
-- `lensSettings` gives a lens its own model and effort, e.g. `"security": { "model": "opus", "effort": "high" }`.
-- New `useCodex` setting: with it off, plans and ships run without Codex, and configure stops asking for Codex settings. Run `/tagteam:configure` once to set it.
+- A mis-copied step answer is corrected automatically from the saved copy.
+- The README now leads with what tagteam does and treats Codex as optional; longer material moved to separate guides.
+- An optional documentation reviewer checks documentation changes for accuracy, duplication and clarity.
+- Each reviewer can run on its own model and effort.
+- You can turn Codex off entirely; plans and ships then run without it.
 
 ## 0.14.7
 
-- A mis-copied step answer is read again from the saved file instead of ending the run; only a second bad copy stops it.
+- A run no longer ends on a single mis-copied step answer; it re-reads the saved answer first.
 
 ## 0.14.6
 
-- Minor findings that reviewers only suspect are handed to the adversary to reproduce before the first panel is judged. A reproduced one becomes major and goes to the fixer.
-- The implementer now answers every `## Tests` and `## Done when` line of its spec as met or not done. A line not done counts as unfinished work, and reviewers check the lines claimed as met.
+- Minor findings that reviewers only suspect are tried by the adversary before the first fix; a confirmed one is fixed.
+- The implementer now reports on every test and done-when line of its spec, and reviewers check what it claims is met.
 
 ## 0.14.5
 
-- A ship starts one helper agent per stretch of back-to-back steps instead of one per step. The workflow view shows fewer, clearer lines.
+- A ship starts fewer helper agents, and the progress view is shorter and clearer.
 
 ## 0.14.4
 
-- A Codex review whose diff is too large to paste now reads it from disk. A refused request is retried once in that form.
+- Codex can now review changes too large to paste into its request.
 
 ## 0.14.3
 
-- The economy reviewer's minor deletions go to a fixer already sent for something else, or to one tidy pass when nothing gates; they never gate or spend a fix round.
-- Every agent of a ship is told where the repository's conventions document is.
+- Small clean-ups the economy reviewer suggests are made alongside other fixes, without ever holding a change back.
+- Every agent of a ship follows the repository's own conventions document.
 
 ## 0.14.2
 
-- A plan drafter whose Deliverables table has a broken or circular dependency is sent back once to correct it, instead of stopping the run.
+- A plan with a broken or circular dependency between specs is sent back to the drafter once to fix, instead of stopping the run.
 
 ## 0.14.1
 
