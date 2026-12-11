@@ -129,10 +129,16 @@ test("a pull request is refused when GitHub is not signed in, when it is another
   assert.notEqual(out.status, 0);
   assert.match(out.stderr.split("\n")[0], /not signed in/);
 
+  const unnamed = start({ ...staged, env: { ...staged.env, GH_REPO: "" } }, "7");
+  assert.notEqual(unnamed.status, 0, "a pull request was read with no GitHub repository behind origin");
+  assert.match(unnamed.stderr.split("\n")[0], /can only be read from a GitHub repository/);
+  assert.equal(unnamed.stdout, "");
+
   const other = start(staged, "https://github.com/someone-else/stub/pull/7");
   assert.notEqual(other.status, 0, "another repository's pull request was reviewed");
   assert.match(other.stderr.split("\n")[0], /someone-else\/stub.*only this repository's pull requests/);
   assert.equal(start(staged, "https://github.com/Tagteam-Test/STUB/pull/7").status, 0, "the repository's own address, in other letters, was refused");
+  assert.equal(start(staged, "#7").status, 0, "GitHub's own notation for a pull request was refused");
 
   const pulls = JSON.parse(fs.readFileSync(staged.env.GH_STUB_STATE, "utf8"));
   git(path.join(staged.dir, "origin.git"), "branch", "empty", "main");
@@ -194,6 +200,14 @@ test("a pull request whose head is the clean checked-out commit is read in place
   assert.equal(started.status, 0, started.stderr);
   assert.ok(started.json.say.some((line) => /no longer exists.*may run its code on this machine/.test(line)), started.json.say.join("\n"));
   assert.match(started.json.say.at(-1), /read in place/);
+  let step = started;
+  while (!step.json.dispatch) step = follow(staged, step);
+  answer(step, staged.head);
+  arriveAll(step);
+  follow(staged, follow(staged, step));
+  const record = JSON.parse(fs.readFileSync(path.join(reviewDir(started), "record.json"), "utf8"));
+  assert.equal(record.target.headRepository, null);
+  assert.equal(record.inPlace, true);
   // The same commit with uncommitted work is not read in place.
   fs.writeFileSync(path.join(staged.repo, "scratch.txt"), "x\n");
   assert.match(start(staged, "7", "correctness").json.say.at(-1), /from a separate worktree/);
@@ -249,6 +263,10 @@ test("intent asks for a pull request with no description and for commits that ar
   git(withBody.repo, "commit", "--allow-empty", "-m", "Tidy");
   git(withBody.repo, "commit", "--allow-empty", "-m", "Tidy again");
   assert.equal(follow(withBody, start(withBody)).json.ask, undefined, "a branch with one described commit was asked");
+
+  // A trailer says who, not what for, so it does not make a commit described.
+  const trailer = stageBranch({ message: "Add sub\n\nCo-Authored-By: Someone <someone@example.com>" });
+  assert.match(follow(trailer, start(trailer)).json.ask, /No commit message says more than its subject/);
 
   const dir = path.dirname(bareAsk.answerFile);
   const typed = "`code` and $(touch /tmp/review-pwned) and \"quotes\" and 'single' and ``` fences";
@@ -467,4 +485,77 @@ test("a reader re-sent after a stop took the review's worktree away is refused, 
   assert.equal(again.status, 1, "a reader was sent again with no worktree to read");
   assert.equal(again.stdout, "", again.stdout);
   assert.match(again.stderr.split("\n")[0], /worktree this review reads from is gone/);
+});
+
+// Origin tracks only `feature` here, so a fetch of main writes FETCH_HEAD and no
+// remote-tracking ref, and main moves on origin after the clone was made. The
+// pull request is rebased onto the new main.
+function stageMovedBase() {
+  const staged = stagePull();
+  const clone = path.join(staged.dir, "clone");
+  git(clone, "checkout", "-q", "main");
+  fs.writeFileSync(path.join(clone, "other.js"), "export const other = 1;\n");
+  git(clone, "add", "other.js");
+  git(clone, "commit", "-qm", "Move main on");
+  const moved = git(clone, "rev-parse", "HEAD");
+  git(clone, "push", "-q", "origin", "main");
+  git(clone, "checkout", "-q", "feature");
+  git(clone, "rebase", "-q", "main");
+  git(clone, "push", "-q", "-f", "origin", "feature", "feature:refs/pull/7/head");
+  git(staged.repo, "config", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature");
+  return { ...staged, moved, head: git(clone, "rev-parse", "HEAD") };
+}
+const recordedBase = (started) => JSON.parse(fs.readFileSync(path.join(reviewDir(started), "run.json"), "utf8")).base;
+
+test("a pull request's base is the one just fetched, in a clone that does not track the base branch", () => {
+  const stale = stageMovedBase();
+  const old = git(stale.repo, "rev-parse", "refs/remotes/origin/main");
+  assert.notEqual(old, stale.moved);
+  const fetched = start(stale, "7");
+  assert.equal(fetched.status, 0, fetched.stderr);
+  assert.equal(recordedBase(fetched).commit, stale.moved, "a stale remote-tracking ref was the base");
+  assert.ok(!fetched.json.say.some((line) => /out of date/.test(line)), fetched.json.say.join("\n"));
+
+  const absent = stageMovedBase();
+  git(absent.repo, "update-ref", "-d", "refs/remotes/origin/main");
+  const only = start(absent, "7");
+  assert.equal(only.status, 0, only.stderr);
+  assert.equal(recordedBase(only).commit, absent.moved);
+  assert.equal(recordedBase(only).ref, "origin/main");
+});
+
+test("a base that cannot be fetched is read as it is here and said to be out of date, and a branch with no remote base reads against the local one", () => {
+  const staged = stageBranch();
+  const main = git(staged.repo, "rev-parse", "main");
+  git(staged.repo, "remote", "set-url", "origin", path.join(staged.dir, "gone.git"));
+  const stale = start(staged);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.ok(stale.json.say.some((line) => /Could not fetch origin\/main.*may be out of date/.test(line)), stale.json.say.join("\n"));
+  assert.equal(recordedBase(stale).ref, "origin/main");
+  assert.equal(recordedBase(stale).commit, main);
+
+  git(staged.repo, "update-ref", "-d", "refs/remotes/origin/main");
+  const local = start(staged);
+  assert.equal(local.status, 0, local.stderr);
+  assert.ok(local.json.say.some((line) => /Could not fetch main.*may be out of date/.test(line)), local.json.say.join("\n"));
+  assert.equal(recordedBase(local).ref, "main");
+  assert.match(local.json.say.at(-1), /above main,/);
+
+  git(staged.repo, "branch", "-m", "main", "trunk");
+  git(staged.repo, "checkout", "-q", "feature");
+  const none = start(staged);
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr.split("\n")[0], /Neither origin\/main nor main is known here/);
+});
+
+test("a review whose worktree another review's start swept says so, and the result is not clean", () => {
+  const staged = stagePull();
+  const panel = toPanel(staged, "7", "correctness");
+  const tree = /^The candidate's worktree \(.*\): (.*)$/m.exec(panel.json.dispatch.find((entry) => entry.agent === "tagteam:adversary").prompt)[1];
+  assert.equal(start(staged, "7", "correctness").status, 0);
+  assert.ok(!fs.existsSync(tree), "the first review's worktree was not swept");
+  answer(panel, staged.head);
+  arriveAll(panel);
+  const reported = follow(staged, follow(staged, panel));
+  assert.match(reported.json.report.split("\n")[0], /^The review's worktree was removed while the review ran.*This is not a clean result\.$/);
 });

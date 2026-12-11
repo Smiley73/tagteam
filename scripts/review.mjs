@@ -11,19 +11,6 @@
 // a statement of what the change is for in the place a spec holds, and ends at a
 // short report and a record under `.tagteam/reviews/`. Nothing is fixed, and
 // nothing is sent to GitHub.
-//
-// The steps, each naming the next: `start` resolves the target and the base and
-// refuses what cannot be reviewed; `intent` writes the statement the readers
-// judge against; `lenses` settles which lenses read; `panel` sets up where the
-// readers read and sends them; `collect` merges what they wrote; `report` renders
-// it, writes the record and clears up.
-//
-// Where it reads: in place when the target is exactly the clean checked-out
-// commit, otherwise from a throwaway detached worktree outside the repository.
-// The worktree outlives one process, so a `finally` cannot cover it: a step that
-// stops after it exists removes it, `report` removes it, and `start` removes
-// whatever an unfinished review left, which makes it one review at a time per
-// repository.
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -165,16 +152,28 @@ function checkoutState(repo) {
 
 const hasCommit = (repo, oid) => git(repo, ["cat-file", "-e", `${oid}^{commit}`], { allowFailure: true }).status === 0;
 
-// The base the review reads against, and whether the fetch that was meant to
-// bring it up to date did not happen. `fallbackToLocal` is the branch form's:
-// with no remote ref the local branch is the base.
+// The base the review reads against: its commit, and the name it is shown by.
+// A fetch that worked is read from FETCH_HEAD inside the lock, because a clone
+// that does not track the branch writes no remote-tracking ref for it and an
+// existing one may be older. Only a fetch that did not happen falls back to what
+// is here, and says so. `fallbackToLocal` is the branch form's: with no remote
+// ref the local branch is the base.
 async function resolveBase(repo, branch, { fallbackToLocal }) {
-  const fetched = await withPrimaryGitLock(repo, () => git(repo, ["fetch", "origin", branch], { allowFailure: true }));
   const remote = `origin/${branch}`;
-  const known = (ref) => git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFailure: true });
-  const ref = known(`refs/remotes/${remote}`).status === 0 ? remote : fallbackToLocal && known(`refs/heads/${branch}`).status === 0 ? branch : null;
-  if (!ref) throw new Stop(`Neither ${remote}${fallbackToLocal ? ` nor ${branch}` : ""} is known here, so there is no base to review against.`);
-  return { ref, stale: fetched.status !== 0 };
+  const commitOf = (ref) => {
+    const found = git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFailure: true });
+    return found.status === 0 ? found.stdout.trim() : null;
+  };
+  const fetched = await withPrimaryGitLock(repo, () => {
+    const result = git(repo, ["fetch", "origin", branch], { allowFailure: true });
+    return result.status === 0 ? commitOf("FETCH_HEAD") : null;
+  });
+  if (fetched) return { ref: remote, commit: fetched, stale: false };
+  const existing = commitOf(`refs/remotes/${remote}`);
+  if (existing) return { ref: remote, commit: existing, stale: true };
+  const local = fallbackToLocal ? commitOf(`refs/heads/${branch}`) : null;
+  if (local) return { ref: branch, commit: local, stale: true };
+  throw new Stop(`Neither ${remote}${fallbackToLocal ? ` nor ${branch}` : ""} is known here, so there is no base to review against.`);
 }
 
 // A pull request's head, fetched without naming a ref for it, only when the
@@ -217,7 +216,8 @@ const PULL_URL = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+?)(?:\.git)?\/pull\/(\d+)(?:
 // `[<PR number or URL>] [lens …]`: only the first word can name a pull request.
 function targetOf(words) {
   const [first, ...rest] = words;
-  if (first !== undefined && /^\d+$/.test(first)) return { pr: { number: Number(first), repository: null }, lenses: rest };
+  const numbered = first !== undefined ? /^#?(\d+)$/.exec(first) : null;
+  if (numbered) return { pr: { number: Number(numbered[1]), repository: null }, lenses: rest };
   const url = first !== undefined ? PULL_URL.exec(first) : null;
   if (url) return { pr: { number: Number(url[3]), repository: `${url[1]}/${url[2]}` }, lenses: rest };
   if (first !== undefined && /^[a-z]+:\/\//i.test(first)) throw new Stop(`${first} is not the address of a pull request.`);
@@ -249,11 +249,13 @@ const unknownLenses = (names, repo, config) => {
 
 // A name for the review that is one valid ref component: the target, the
 // commit it read and when, because later work keeps its commits under a ref of
-// this name.
+// this name. The stamp ends in random characters, so two reviews of the same
+// commit begun in one second are two reviews.
 function recordIdFor(targetName, oid) {
   const slug = targetName.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 40) || "review";
-  const id = `${slug}-${short(oid)}-${stampNow()}`;
-  return refNameErrors("review name", id).length === 0 ? id : `review-${short(oid)}-${stampNow()}`;
+  const stamp = `${stampNow()}-${randomBytes(2).toString("hex")}`;
+  const id = `${slug}-${short(oid)}-${stamp}`;
+  return refNameErrors("review name", id).length === 0 ? id : `review-${short(oid)}-${stamp}`;
 }
 
 function pullRequestFacts(repo, pr) {
@@ -323,7 +325,7 @@ async function start(options) {
     intentFrom = { kind: "commits" };
     name = checkout.branch;
   }
-  const merged = git(repo, ["merge-base", reviewedCommit, base.ref], { allowFailure: true });
+  const merged = git(repo, ["merge-base", reviewedCommit, base.commit], { allowFailure: true });
   const baseCommit = merged.stdout.trim();
   if (merged.status !== 0 || baseCommit === "") throw new Stop(`${target.kind === "branch" ? checkout.branch : `Pull request #${pr.number}`} shares no history with ${base.ref}, so there is nothing to compare.`);
   if (baseCommit === reviewedCommit) {
@@ -366,10 +368,11 @@ function fenced(text) {
 }
 
 function commitMessages(repo, run) {
-  const log = git(repo, ["log", "--reverse", "--format=%H%x1f%s%x1f%b%x1e", `${run.base.commit}..${run.reviewedCommit}`]).stdout;
+  const log = git(repo, ["log", "--reverse", "--format=%H%x1f%s%x1f%b%x1f%(trailers:only)%x1e", `${run.base.commit}..${run.reviewedCommit}`]).stdout;
   return log.split("\x1e").map((entry) => entry.replace(/^\n/, "")).filter((entry) => entry.trim() !== "").map((entry) => {
-    const [oid, subject, body] = entry.split("\x1f");
-    return { oid, subject, body: body.trim() };
+    const [oid, subject, body, trailers] = entry.split("\x1f");
+    // Trailers (Co-Authored-By, Signed-off-by) say who, not what for.
+    return { oid, subject, body: body.trim(), prose: body.replace(trailers.trim(), "").trim() !== "" };
   });
 }
 
@@ -377,7 +380,7 @@ async function intent(options) {
   const { run, dir } = loadRun(options);
   const from = run.intentFrom;
   const commits = from.kind === "commits" ? commitMessages(run.repo, run) : [];
-  const thin = from.kind === "pull-request" ? String(from.body ?? "").trim() === "" : commits.every((commit) => commit.body === "");
+  const thin = from.kind === "pull-request" ? String(from.body ?? "").trim() === "" : commits.every((commit) => !commit.prose);
   const lineFile = path.join(dir, "intent-line.txt");
   let line = null;
   if (options.line) {
@@ -671,6 +674,11 @@ async function report(options) {
   writeRecord(dir, record);
   const changes = checkoutChanges(run.repo, run.checkout);
   const notes = changes.length > 0 ? [`The checkout changed while the review ran: ${changes.join("; ")}. Nothing was repaired.`] : [];
+  // Another review's start sweeps every worktree in the reviews folder, so one
+  // that is gone may have been gone while the readers read.
+  if (run.worktree && !fs.existsSync(run.worktree)) {
+    notes.push("The review's worktree was removed while the review ran, so the readers may not have read the reviewed commit. This is not a clean result.");
+  }
   const trouble = run.worktree ? await removeWorktree(run.repo, run.worktree) : null;
   if (trouble) notes.push(trouble);
   run.worktree = null;
