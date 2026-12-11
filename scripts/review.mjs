@@ -9,8 +9,10 @@
 // or one of this repository's pull requests, with the ship's panel — the lenses
 // chosen for it, Codex when the repository uses it, and the adversary — against
 // a statement of what the change is for in the place a spec holds, and ends at a
-// short report and a record under `.tagteam/reviews/`. Nothing is fixed, and
-// nothing is sent to GitHub.
+// short report and a record under `.tagteam/reviews/`. The branch form then offers
+// to fix what the report found: one fixer per finding, one commit per finding made
+// by this script, one re-check by the readers who raised it, and the fixes landed
+// as commits or as uncommitted edits. Nothing is sent to GitHub.
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -20,6 +22,7 @@ import { isMain } from "./lib/is-main.mjs";
 import { failureOf, github } from "./lib/github.mjs";
 import { checksumOf } from "./lib/step-helper.mjs";
 import { arriveCommand, closeSet, readSet, readiness, recordSet } from "./dispatch-set.mjs";
+import { isPullRequestFinding } from "./collect-findings.mjs";
 import { lensCatalogue, RESERVED_ROLES } from "./lib/lenses.mjs";
 import { resolveLensBriefs, resolveRoles } from "./gates.mjs";
 import { effortRefusal } from "./lib/effort-ladder.mjs";
@@ -29,10 +32,15 @@ import { refNameErrors } from "./lib/ref-name.mjs";
 import { writeRoundFile } from "./lib/round-store.mjs";
 import { usesCodex } from "./lib/uses-codex.mjs";
 import { repositoryWorktreeDir } from "./lib/worktree-home.mjs";
-import { adversaryDispatch, codexReviewDispatch, lensJobOf, reviewerDispatch } from "./lib/panel-dispatch.mjs";
-import { buildRecord, recordPath, writeRecord } from "./lib/review-record.mjs";
+import {
+  adversaryDispatch, codexRecheckDispatch, codexReviewDispatch, fixerDispatch, lensJobOf, ownLensJob, recheckDispatch, reviewerDispatch, verifyCommandsLine
+} from "./lib/panel-dispatch.mjs";
+import { advanceRef, fixCommit, NULL_OID } from "./lib/fix-commit.mjs";
+import { fillRulings } from "./lib/rulings.mjs";
+import { buildRecord, readRecord, recordPath, updateRecord, writeRecord } from "./lib/review-record.mjs";
 import { sandboxTrial } from "./sandbox-trial.mjs";
 import { primaryStatus } from "./snapshot-candidate.mjs";
+import { validateJson } from "./validate-json.mjs";
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPTS = path.join(PLUGIN, "scripts");
@@ -98,6 +106,7 @@ const nextCommand = (step, dir, extra = "") => `node ${q(path.join(SCRIPTS, "rev
 const runFile = (dir) => path.join(dir, "run.json");
 const roundDir = (dir) => path.join(dir, "rounds", String(FIRST_ROUND));
 const findingsDir = (dir) => path.join(roundDir(dir), "findings");
+const findingFile = (dir, reader) => path.join(findingsDir(dir), `${reader}.json`);
 
 // Where the readers read: the checkout when the review is in place, otherwise
 // its own worktree. A review that is not in place never falls back to the
@@ -473,12 +482,27 @@ async function lenses(options) {
 
 const settings = (job) => `${job.model} at ${job.effort} effort`;
 
+// The jobs a review runs at: no escalation, each named for the setting that
+// decides it, which is what a refused effort says.
+function jobsOf(config) {
+  const resolved = resolveRoles({}, config);
+  for (const [job, entry] of Object.entries(resolved.jobs)) entry.name = job;
+  return resolved;
+}
+
+// What a review is called in a dispatch's description, which is typed into a
+// double-quoted shell argument by whoever relays a set's arrival, and a branch
+// name may hold `$(...)`: so it carries a sanitised name, as the record id does.
+function reviewLabel(run) {
+  const branchName = run.target.kind === "branch" ? run.target.branch.replace(/[^A-Za-z0-9._/-]+/g, "-") : null;
+  return `${run.target.kind === "branch" ? `branch ${branchName}` : `pull request #${run.target.number}`} at ${short(run.reviewedCommit)}`;
+}
+
 // Every reader of a review as a dispatch, built from the run alone so that a
 // re-send of one reader is told what the first send told it. `only` limits it to
 // the readers named; a Codex that was refused in the one form left is null.
 function readerCalls(run, dir, config, { only = null, resend = false } = {}) {
-  const resolved = resolveRoles({}, config);
-  for (const [job, entry] of Object.entries(resolved.jobs)) entry.name = job;
+  const resolved = jobsOf(config);
   let briefs;
   try { briefs = resolveLensBriefs(run.lenses, { repo: run.repo }); } catch (error) { throw new Stop(error.message); }
   const ctx = { repo: run.repo, config, worktree: readTreeOf(run), codexRoot: path.join(run.repo, ".tagteam") };
@@ -487,36 +511,29 @@ function readerCalls(run, dir, config, { only = null, resend = false } = {}) {
   // the reviewed commit is checked out is told to it; the adversary's prompt
   // already carries it.
   const treeLines = run.inPlace ? [] : [`The candidate's worktree (read the surrounding source there, never in the session's checkout, and never edit it): ${ctx.worktree}`];
-  // The label is typed into a double-quoted shell argument by whoever relays a
-  // set's arrival, and a branch name may hold `$(...)`, so it carries a
-  // sanitised name, as the record id does.
-  const branchName = run.target.kind === "branch" ? run.target.branch.replace(/[^A-Za-z0-9._/-]+/g, "-") : null;
-  const target = {
-    label: `${run.target.kind === "branch" ? `branch ${branchName}` : `pull request #${run.target.number}`} at ${short(run.reviewedCommit)}`,
-    specPath: path.join(dir, "intent.md"),
-    dir: round
-  };
+  const target = { label: reviewLabel(run), specPath: path.join(dir, "intent.md"), dir: round };
   const wanted = (reader) => only === null || only.includes(reader);
   const calls = run.lenses.filter(wanted).map((lens) => {
     const job = lensJobOf(resolved, lens);
-    return { reader: lens, name: `the ${lens} reviewer`, job, dispatch: reviewerDispatch(ctx, target, run.reviewedCommit, lens, briefs[lens], job, treeLines) };
+    return { reader: lens, name: `the ${lens} reviewer`, job, output: findingFile(dir, lens), dispatch: reviewerDispatch(ctx, target, run.reviewedCommit, lens, briefs[lens], job, treeLines) };
   });
   if (usesCodex(config) && wanted("codex")) {
     const job = resolved.jobs["review-codex"];
     // Its template takes both lists, which a review has none of.
     const codexTarget = { ...target, items: path.join(round, "unfinished.json"), account: path.join(round, "account.json") };
-    calls.push({ reader: "codex", name: "Codex", job, dispatch: codexReviewDispatch(ctx, codexTarget, run.reviewedCommit, run.lenses, job, { resend }) });
+    calls.push({ reader: "codex", name: "Codex", job, output: findingFile(dir, "codex"), dispatch: codexReviewDispatch(ctx, codexTarget, run.reviewedCommit, run.lenses, job, { resend }) });
   }
   if (wanted("adversary")) {
     const job = resolved.jobs["adversary-fresh"];
-    calls.push({ reader: "adversary", name: "the adversary", job, dispatch: adversaryDispatch(ctx, target, run.reviewedCommit, job) });
+    calls.push({ reader: "adversary", name: "the adversary", job, output: findingFile(dir, "adversary"), dispatch: adversaryDispatch(ctx, target, run.reviewedCommit, job) });
   }
   return calls;
 }
 
 const readersOf = (run, config) => [...run.lenses, ...(usesCodex(config) ? ["codex"] : []), "adversary"];
 
-async function sendSet(run, dir, kind, calls) {
+// Every call is a dispatch, the job it runs at, its name, and the file it writes.
+async function sendSet(run, dir, kind, calls, { step = "collect", closing = "Collecting what they found now." } = {}) {
   for (const { dispatch, job } of calls) {
     const refused = effortRefusal(dispatch, job.name);
     if (refused) throw new Stop(refused);
@@ -524,9 +541,9 @@ async function sendSet(run, dir, kind, calls) {
   const id = `${kind}-${stampNow()}-${randomBytes(3).toString("hex")}`;
   const setDir = path.join(dir, "sets", id);
   await recordSet({
-    dir: setDir, id, repo: run.repo, next: nextCommand("collect", dir), closing: "Collecting what they found now.",
-    agents: calls.map(({ dispatch, name, reader }) => ({
-      label: dispatch.description, name, output: path.join(findingsDir(dir), `${reader}.json`),
+    dir: setDir, id, repo: run.repo, next: nextCommand(step, dir), closing,
+    agents: calls.map(({ dispatch, name, output }) => ({
+      label: dispatch.description, name, output,
       request: { agent: dispatch.agent ?? null, model: dispatch.model ?? null, effort: dispatch.effort ?? null }
     }))
   });
@@ -582,7 +599,7 @@ function requireSetIn(dir, set) {
   const answer = readiness({ dir: setDir, id: set });
   if (answer.answer !== "refused") return;
   throw new Stop(`Not judged yet: ${answer.reason}. Nothing was read and nothing changed. This is not a stop: end the turn and keep waiting. `
-    + `Record each finished notice with ${arriveCommand(setDir, set)} followed by its label in double quotes; the last one names collect as the step to run.`, NOT_IN_YET);
+    + `Record each finished notice with ${arriveCommand(setDir, set)} followed by its label in double quotes; the last one names the step to run.`, NOT_IN_YET);
 }
 
 async function collect(options) {
@@ -659,6 +676,7 @@ function renderReport({ run, dir, review, record, notes }) {
 
 async function report(options) {
   const { run, dir } = loadRun(options);
+  if (run.fix) throw new Stop("Fixing has begun for this review, and the report is written once; see the record for how it went.", 2);
   const reviewFile = path.join(roundDir(dir), "review.json");
   const judged = run.panel && readSet(path.join(dir, "sets", run.panel.set), run.panel.set)?.closed;
   if (!judged || !fs.existsSync(reviewFile)) throw new Stop("Nothing has been collected for this review yet; run collect first.", 2);
@@ -683,7 +701,441 @@ async function report(options) {
   if (trouble) notes.push(trouble);
   run.worktree = null;
   saveRun(dir, run);
-  emit({ say: [], report: renderReport({ run, dir, review, record, notes }) });
+  emit({ say: [], report: renderReport({ run, dir, review, record, notes }), next: nextCommand("offer", dir) });
+}
+
+// --- fixing ---------------------------------------------------------------------------
+
+// The fix-and-recheck steps work in a fix site and never in the person's
+// checkout as such: `{ dir, ref, start }`, the directory they work in, the ref
+// they advance (`refs/heads/<branch>`, or `HEAD` for a detached worktree) and the
+// commit they start from. It is written to the review's directory before
+// anything else is, and every check, commit, snapshot and dispatch reads it.
+const fixSitePath = (dir) => path.join(dir, "fix-site.json");
+const RECHECK_ROUND = FIRST_ROUND + 1;
+const recheckDir = (dir) => path.join(dir, "rounds", String(RECHECK_ROUND));
+const DECLINED = new Set(["wont-fix", "goal-conflict", "failed"]);
+const FIX_REPORT_SCHEMA = path.join(PLUGIN, "schemas", "fix-report.schema.json");
+const RECHECK_SCHEMA = path.join(PLUGIN, "schemas", "recheck.schema.json");
+const DONT_EDIT = "Do not edit files, commit or switch branches in this checkout until the fixes finish. A change made while a fixer runs lands in that finding's commit, and nothing can tell it apart.";
+
+const branchOf = (ref) => ref.replace(/^refs\/heads\//, "");
+const raisedBy = (finding) => finding.readers ?? [finding.lens];
+const fixable = (record) => record.findings.filter((finding) => !isPullRequestFinding(finding));
+const numbersOf = (findings) => findings.map((finding) => finding.number).join(", ");
+const readJsonOrNull = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+
+// What is uncommitted in the site, outside tagteam's own state.
+const dirtOf = (dir) => primaryStatus(git(dir, ["status", "--porcelain", "-z"]).stdout);
+// Tagteam's own state as git reports it, which a fixer may have changed and the
+// commit leaves out.
+const tagteamOf = (dir) => git(dir, ["status", "--porcelain", "-z", "--", ".tagteam"]).stdout;
+
+const named = (entry) => `${short(entry.oid)} "${entry.subject}"`;
+
+// What is wrong with the site against what this script last did there, or null:
+// HEAD is not on the ref, the ref is not at the commit the script last made, and,
+// with `clean`, the tree is dirty. Nothing is repaired; the person decides.
+function siteProblem(site, tip, { clean }) {
+  const symbolic = git(site.dir, ["symbolic-ref", "-q", "HEAD"], { allowFailure: true });
+  const on = symbolic.status === 0 ? symbolic.stdout.trim() : null;
+  const detached = site.ref === "HEAD";
+  const name = detached ? "the detached HEAD" : branchOf(site.ref);
+  if (detached ? on !== null : on !== site.ref) {
+    return `HEAD is ${on ? `on ${branchOf(on)}` : "detached"} now, and the fixes are made ${detached ? "on a detached HEAD" : `on ${name}`}`;
+  }
+  const at = git(site.dir, ["rev-parse", "--verify", "--quiet", `${site.ref}^{commit}`], { allowFailure: true }).stdout.trim();
+  if (at !== tip) {
+    const ahead = git(site.dir, ["log", "--reverse", "--format=%H%x09%s", `${tip}..${at}`], { allowFailure: true }).stdout
+      .split("\n").filter(Boolean).map((line) => { const [oid, ...subject] = line.split("\t"); return { oid, subject: subject.join("\t") }; });
+    if (ahead.length > 0) {
+      return `${name} has ${ahead.length === 1 ? "a commit" : `${ahead.length} commits`} the review did not make: ${named(ahead[0])}${ahead.length > 1 ? ` and ${ahead.length - 1} more` : ""}`;
+    }
+    return `${name} is at ${short(at)} now and no longer holds ${short(tip)}, the last commit the review made`;
+  }
+  const dirt = clean ? dirtOf(site.dir) : "";
+  return dirt === "" ? null : `there is uncommitted work in ${site.dir} (${firstLine(dirt)})`;
+}
+
+function tagteamChange(site, before) {
+  const now = tagteamOf(site.dir);
+  if (now === before) return null;
+  const was = new Set(before.split("\0").filter(Boolean));
+  const is = new Set(now.split("\0").filter(Boolean));
+  const changes = [...is].filter((entry) => !was.has(entry)).map((entry) => `now ${entry}`)
+    .concat([...was].filter((entry) => !is.has(entry)).map((entry) => `no longer ${entry}`));
+  return `tagteam's own state under .tagteam/ changed while a fixer ran (${changes.slice(0, 4).join("; ")}), and a fix commit leaves .tagteam/ out`;
+}
+
+// A stop in the middle of a fix: nothing is repaired or moved, the record says
+// how far it got, and the person is told which fix commits exist and where.
+function stopFix(run, dir, problem) {
+  const fix = run.fix;
+  fix.phase = "stopped";
+  saveRun(dir, run);
+  updateRecord(dir, (record) => {
+    record.fix.ended = { state: "stopped", reason: problem };
+    for (const finding of record.findings) {
+      if (finding.result?.state === "chosen") finding.result = { state: "not-attempted", note: "the fix stopped before this finding's work was committed" };
+    }
+  });
+  const made = fix.commits.map((entry) => short(entry.commit));
+  throw new Stop(`${problem}. The review repaired nothing and left the checkout as this stop found it. `
+    + `${made.length === 0 ? "No fix commit was made." : `${plural(made.length, "fix commit")} ${made.length === 1 ? "was" : "were"} made, ${made.join(", ")}, and ${made.length === 1 ? "is" : "are"} kept under ${fix.reference}.`}`);
+}
+
+// Offer step: after the report, in the branch form, when something in it is code.
+function askFix(dir, record, say, problem = "") {
+  const code = fixable(record);
+  const blocking = code.filter((finding) => BLOCKING.has(finding.severity));
+  const findings = [
+    { code: "all", label: "All of them", description: `Fix all ${plural(code.length, "finding")} that can be fixed here` },
+    ...(blocking.length > 0 && blocking.length < code.length ? [{ code: "blocking", label: "The blocking ones", description: `Fix only ${numbersOf(blocking)}` }] : []),
+    { code: "none", label: "None", description: "Change nothing" }
+  ];
+  const branch = record.target.branch;
+  emit({
+    say,
+    ask: `${problem ? `${problem} ` : ""}Do you want any of these fixed? Each finding is fixed on its own, one after another, in this checkout on ${branch}.`,
+    questions: [
+      { header: "Findings", multiSelect: false, options: findings,
+        question: `Which findings should be fixed? Pick one of the choices, or choose Other and type the numbers from the report, such as ${code.slice(0, 2).map((finding) => finding.number).join(", ")}.` },
+      { header: "Landing", multiSelect: false,
+        options: [
+          { code: "committed", label: "Commit them", description: `One commit on ${branch} for each finding` },
+          { code: "uncommitted", label: "Leave them uncommitted", description: `The edits are left in your working tree, unstaged, and ${branch} stays where it was` }
+        ],
+        question: "How should the fixes land?" }
+    ],
+    typedFile: path.join(dir, "fix-numbers.txt"),
+    answers: { answered: nextCommand("choose", dir, " --answered") }
+  });
+}
+
+async function offer(options) {
+  const { run, dir } = loadRun(options);
+  if (run.fix) throw new Stop("Fixes were already chosen for this review; see the record for how they went.", 2);
+  if (run.target.kind !== "branch") return emit({ say: ["Fixing a pull request is not available yet."] });
+  const record = readRecord(dir);
+  const code = fixable(record);
+  const apart = record.findings.filter((finding) => isPullRequestFinding(finding));
+  const say = apart.length > 0
+    ? [`${apart.length === 1 ? `Finding ${numbersOf(apart)} is` : `Findings ${numbersOf(apart)} are`} about the pull request or its history, which is not code, so ${apart.length === 1 ? "it is" : "they are"} not offered for fixing.`]
+    : [];
+  if (code.length === 0) return emit({ say: [...say, "Nothing in this report is code a fixer could change, so no fix is offered."] });
+  askFix(dir, record, say);
+}
+
+// The numbers a person typed, as findings, or the reason they are not.
+function numbersTyped(text, code) {
+  const words = text.split(/[\s,;]+/).filter(Boolean);
+  if (words.length === 0) return { problem: "No finding number was typed." };
+  const chosen = [];
+  for (const word of words) {
+    const found = /^#?\d+$/.test(word) ? code.find((finding) => finding.number === Number(word.replace("#", ""))) : null;
+    if (!found) return { problem: `${q(word)} is not a finding that can be fixed here. They are ${numbersOf(code)}.` };
+    if (!chosen.includes(found)) chosen.push(found);
+  }
+  return { findings: chosen.sort((a, b) => a.number - b.number) };
+}
+
+async function choose(options) {
+  const { run, dir } = loadRun(options);
+  if (run.fix) throw new Stop("Fixes were already chosen for this review; see the record for how they went.", 2);
+  if (run.target.kind !== "branch") throw new Stop("Only a review of the branch can be fixed here; run offer.", 2);
+  const record = readRecord(dir);
+  const code = fixable(record);
+  if (!options.answered || code.length === 0) throw new Stop("Run offer, which asks what to fix; its answers come back here.", 2);
+  const typedFile = path.join(dir, "fix-numbers.txt");
+  const blocking = code.filter((finding) => BLOCKING.has(finding.severity));
+  const picked = options.findings;
+  if (picked === "none") return emit({ say: ["Nothing was fixed and nothing was changed."] });
+  let chosen;
+  if (picked === "all") chosen = { findings: code };
+  else if (picked === "blocking") chosen = blocking.length > 0 ? { findings: blocking } : { problem: "There are no blocking findings." };
+  else if (picked === "typed") {
+    let typed = "";
+    try { typed = fs.readFileSync(typedFile, "utf8"); } catch {}
+    chosen = numbersTyped(typed, code);
+  } else chosen = { problem: "Pick which findings to fix." };
+  if (chosen.problem) return askFix(dir, record, [], chosen.problem);
+  fs.rmSync(typedFile, { force: true });
+  if (options.mode !== "committed" && options.mode !== "uncommitted") return askFix(dir, record, [], "Pick how the fixes should land.");
+  const site = { dir: run.repo, ref: `refs/heads/${run.target.branch}`, start: run.reviewedCommit };
+  await beginFixes(options, { site, mode: options.mode, numbers: chosen.findings.map((finding) => finding.number) });
+}
+
+// The fix-and-recheck step, given where it works. The caller has chosen the
+// findings, by their numbers in the report, and the site; the step ends at
+// `settled`, with the private reference and the record holding what was done, and
+// what happens next is the caller's. `mode` is the branch form's landing, and is
+// null for a caller that lands the fixes itself.
+export async function beginFixes(options, { site, mode, numbers }) {
+  const { run, dir, config } = loadRun(options);
+  const findings = readRecord(dir).findings.filter((finding) => numbers.includes(finding.number));
+  writeJson(fixSitePath(dir), site);
+  run.fix = {
+    phase: "fixing", mode, selected: findings.map((finding) => finding.id), index: 0, set: null, tip: site.start, commits: [],
+    tagteam: tagteamOf(site.dir), reference: `refs/tagteam/reviews/${run.id}`
+  };
+  saveRun(dir, run);
+  updateRecord(dir, (record) => {
+    record.fix = { mode, site, reference: run.fix.reference, selected: findings.map((finding) => finding.number), ended: null };
+    for (const finding of findings) record.findings.find((entry) => entry.id === finding.id).result = { state: "chosen" };
+  });
+  const problem = siteProblem(site, site.start, { clean: true });
+  if (problem) stopFix(run, dir, problem);
+  await sendFixer(run, dir, config, [DONT_EDIT]);
+}
+
+const fixContext = (run, config, site) => ({ repo: run.repo, config, worktree: site.dir, codexRoot: path.join(run.repo, ".tagteam") });
+
+async function sendFixer(run, dir, config, say) {
+  const fix = run.fix;
+  const site = readJson(fixSitePath(dir));
+  const problem = siteProblem(site, fix.tip, { clean: true });
+  if (problem) stopFix(run, dir, problem);
+  const finding = readRecord(dir).findings.find((entry) => entry.id === fix.selected[fix.index]);
+  const place = path.join(dir, "fix", String(finding.number));
+  fs.mkdirSync(place, { recursive: true, mode: 0o700 });
+  const { number, result, ...given } = finding;
+  writeJson(path.join(place, "findings.json"), { candidate: fix.tip, findings: [given] });
+  const job = jobsOf(config).jobs.fix;
+  const intent = path.join(dir, "intent.md");
+  const inPlace = site.dir === run.repo;
+  const dispatch = fixerDispatch(fixContext(run, config, site), {
+    label: `finding ${number} of ${reviewLabel(run)}`, specPath: intent, goalPath: intent, findings: path.join(place, "findings.json"),
+    report: path.join(place, "report.json"), verify: verifyCommandsLine(config, new Map(), "change"),
+    notes: [`There is no spec or plan behind this review: the two lines above both name the statement of what the change is for.${inPlace
+      ? " The worktree is the person's own checkout, not a copy, so the instruction not to touch the primary checkout does not apply to it, and your report is written under its ignored .tagteam/reviews/ folder rather than outside the checkout. Everything else you change is committed for you: never commit anything yourself."
+      : ""}`]
+  }, job);
+  const sent = await sendSet(run, dir, "fix", [{ dispatch, job, name: "the fixer", output: path.join(place, "report.json") }],
+    { step: "fixed", closing: "Committing what it changed now." });
+  fix.set = sent.id;
+  saveRun(dir, run);
+  emit({
+    say: [...say, `Fixing finding ${number} (${fix.index + 1} of ${fix.selected.length}) with ${settings(job)}.`],
+    dispatch: [dispatch], set: sent, next: nextCommand("fixed", dir)
+  });
+}
+
+// What the fixer said about this finding: its entry in a report that matches the
+// schema, or null.
+function fixerAnswer(file, id) {
+  const report = readJsonOrNull(file);
+  if (report === null || validateJson(readJson(FIX_REPORT_SCHEMA), report).length > 0) return null;
+  return report.outcomes.find((entry) => entry.id === id) ?? null;
+}
+
+const commitMessage = (run, finding) => `Fix: ${finding.title.replace(/\s+/g, " ").trim().slice(0, 72)}\n\nTagteam-Review-Fix: ${run.id}`;
+
+// The commit that is the fixer's change, or the finding's reason for having none.
+async function fixed(options) {
+  const { run, dir, config } = loadRun(options);
+  const fix = run.fix;
+  if (!fix || fix.phase !== "fixing") throw new Stop("No fixer is out for this review; run the step its last output named.", 2);
+  requireSetIn(dir, fix.set);
+  await closeSet({ dir: path.join(dir, "sets", fix.set), id: fix.set });
+  const site = readJson(fixSitePath(dir));
+  const finding = readRecord(dir).findings.find((entry) => entry.id === fix.selected[fix.index]);
+  const problem = siteProblem(site, fix.tip, { clean: false }) ?? tagteamChange(site, fix.tagteam);
+  if (problem) stopFix(run, dir, problem);
+  const answer = fixerAnswer(path.join(dir, "fix", String(finding.number), "report.json"), finding.id);
+  const declined = answer !== null && DECLINED.has(answer.outcome);
+  const said = answer ? { outcome: answer.outcome, note: answer.note } : { outcome: null, note: "no report" };
+  const say = [];
+  let result;
+  if (dirtOf(site.dir) !== "") {
+    let commit;
+    try {
+      commit = fixCommit(site.dir, { configPath: path.join(run.repo, ".tagteam", "config.json"), parent: fix.tip, message: commitMessage(run, finding) });
+      advanceRef(site.dir, fix.reference, commit, fix.commits.at(-1)?.commit ?? NULL_OID);
+      fix.commits.push({ id: finding.id, commit });
+      advanceRef(site.dir, site.ref, commit, fix.tip);
+    } catch (error) {
+      stopFix(run, dir, `finding ${finding.number}'s fix could not be committed: ${error.message}`);
+    }
+    fix.tip = commit;
+    result = { state: finding.trustClaim && declined ? "unresolved" : "committed", commit, ...said };
+    say.push(`Finding ${finding.number}: committed as ${short(commit)}.`);
+  } else {
+    result = { state: finding.trustClaim ? "unresolved" : "not-attempted", ...said };
+    say.push(`Finding ${finding.number}: the fixer changed nothing.`);
+  }
+  updateRecord(dir, (record) => { record.findings.find((entry) => entry.id === finding.id).result = result; });
+  fix.index += 1;
+  saveRun(dir, run);
+  if (fix.index < fix.selected.length) return sendFixer(run, dir, config, say);
+  if (fix.commits.length > 0) return sendRechecks(run, dir, config, say);
+  settleFixes(run, dir, say);
+}
+
+// One recheck set over the readers of the committed findings, once.
+async function sendRechecks(run, dir, config, say) {
+  const fix = run.fix;
+  const site = readJson(fixSitePath(dir));
+  const record = readRecord(dir);
+  const last = fix.tip;
+  const round = recheckDir(dir);
+  try {
+    node("snapshot-candidate.mjs", ["--primary", site.dir, "--worktree", site.dir, "--base", site.start, "--candidate", last, "--out-dir", round, "--config", path.join(run.repo, ".tagteam", "config.json")]);
+  } catch (error) { stopFix(run, dir, error.message); }
+  const byReader = new Map();
+  for (const finding of record.findings.filter((entry) => entry.result?.commit)) {
+    for (const reader of raisedBy(finding)) byReader.set(reader, [...(byReader.get(reader) ?? []), finding]);
+  }
+  const resolved = jobsOf(config);
+  const lensReaders = [...byReader.keys()].filter((reader) => reader !== "codex" && reader !== "adversary");
+  let briefs;
+  try { briefs = resolveLensBriefs(lensReaders, { repo: run.repo }); } catch (error) { throw new Stop(error.message); }
+  const ctx = fixContext(run, config, site);
+  // Codex's template takes a list of unfinished items, which a review has none of.
+  const items = writeRoundFile(path.join(round, "unfinished.json"), `${JSON.stringify({ candidate: last, candidates: [], items: [] }, null, 2)}\n`);
+  const target = { label: reviewLabel(run), dir: round };
+  const calls = [...byReader].map(([reader, found]) => {
+    const input = writeRoundFile(path.join(round, "inputs", `${reader}.json`), `${JSON.stringify({
+      lens: reader, candidate: last,
+      findings: found.map(({ id, severity, scope, file, line, title, detail, evidence }) => ({ id, severity, scope, file, line, title, detail, ...(evidence ? { evidence } : {}) }))
+    }, null, 2)}\n`);
+    const output = path.join(round, "recheck", `${reader}.json`);
+    if (reader === "codex") {
+      const job = resolved.jobs["recheck-codex"];
+      return { reader, name: "Codex", job, output, dispatch: codexRecheckDispatch(ctx, { ...target, items }, last, input, job) };
+    }
+    if (reader === "adversary") {
+      const job = resolved.jobs["recheck-adversary"];
+      return { reader, name: "the adversary", job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], null, job) };
+    }
+    const job = ownLensJob(resolved, reader) ?? resolved.jobs["recheck-lens"];
+    return { reader, name: `the ${reader} reviewer`, job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], briefs[reader], job) };
+  });
+  const sent = await sendSet(run, dir, "recheck", calls, { step: "rechecked", closing: "Reading their verdicts now." });
+  fix.phase = "rechecking";
+  fix.set = sent.id;
+  saveRun(dir, run);
+  emit({
+    say: [...say, `Each finding that was fixed goes back once to the readers who raised it: ${calls.map(({ reader, job }) => `${reader} (${settings(job)})`).join(", ")}.`],
+    dispatch: calls.map(({ dispatch }) => dispatch), set: sent, next: nextCommand("rechecked", dir)
+  });
+}
+
+// One reader's verdicts by finding id, or why its file cannot be read. Fail
+// closed, as `recheck.mjs` explains: a file that is missing, unreadable, off the
+// schema or about another commit is no verdict on anything.
+function verdictsOf(file, reader, candidate) {
+  const found = fs.existsSync(file);
+  const parsed = readJsonOrNull(file);
+  if (parsed === null) return { problem: found ? "its file is unreadable" : "no file was written" };
+  const filled = fillRulings(parsed).parsed;
+  const errors = validateJson(readJson(RECHECK_SCHEMA), filled);
+  if (errors.length > 0) return { problem: `its file does not match the recheck schema: ${errors[0]}` };
+  if (filled.candidate !== candidate) return { problem: `it judged ${short(filled.candidate)}, not the last fix ${short(candidate)}` };
+  if (filled.lens !== reader) return { problem: `its file holds verdicts by ${filled.lens}` };
+  return { byId: new Map(filled.verdicts.map((verdict) => [verdict.id, verdict])) };
+}
+
+// A finding is confirmed only when every reader that raised it says resolved.
+function judged(finding, verdicts) {
+  const resolved = [];
+  const unresolved = [];
+  const missing = [];
+  for (const reader of raisedBy(finding)) {
+    const read = verdicts.get(reader);
+    const verdict = read.byId?.get(finding.id);
+    if (!verdict) missing.push({ reader, evidence: read.problem ?? "its file has no verdict for this finding" });
+    else (verdict.resolved ? resolved : unresolved).push({ reader, evidence: verdict.evidence });
+  }
+  const decisive = unresolved.length > 0 ? unresolved : missing.length > 0 ? missing : resolved;
+  return {
+    state: unresolved.length > 0 ? "not-confirmed" : missing.length > 0 ? "no-verdict" : "confirmed",
+    verdict: unresolved.length > 0 ? "unresolved" : missing.length > 0 ? null : "resolved",
+    evidence: decisive[0].evidence, readers: decisive.map((entry) => entry.reader)
+  };
+}
+
+async function rechecked(options) {
+  const { run, dir } = loadRun(options);
+  const fix = run.fix;
+  if (!fix || fix.phase !== "rechecking") throw new Stop("No re-check is out for this review; run the step its last output named.", 2);
+  requireSetIn(dir, fix.set);
+  await closeSet({ dir: path.join(dir, "sets", fix.set), id: fix.set });
+  const verdicts = new Map();
+  for (const reader of new Set(readRecord(dir).findings.filter((entry) => entry.result?.commit).flatMap(raisedBy))) {
+    verdicts.set(reader, verdictsOf(path.join(recheckDir(dir), "recheck", `${reader}.json`), reader, fix.tip));
+  }
+  updateRecord(dir, (record) => {
+    for (const finding of record.findings.filter((entry) => entry.result?.commit)) {
+      const { state, ...decided } = judged(finding, verdicts);
+      finding.result = { ...finding.result, ...decided, state: finding.result.state === "unresolved" ? "unresolved" : state };
+    }
+  });
+  settleFixes(run, dir, []);
+}
+
+// The end check: the branch holds exactly the reviewed commit and the fix
+// commits, and the tree is clean. Passing it is what lets the caller go on.
+function settleFixes(run, dir, say) {
+  const fix = run.fix;
+  const problem = siteProblem(readJson(fixSitePath(dir)), fix.tip, { clean: true });
+  if (problem) stopFix(run, dir, problem);
+  fix.phase = "settled";
+  saveRun(dir, run);
+  emit({ say, next: nextCommand("land", dir) });
+}
+
+const readerNames = (readers) => readers.map(readerName).join(" and ");
+const FIX_PHRASES = {
+  confirmed: (result) => `fixed in ${short(result.commit)}, and ${readerNames(result.readers)} confirmed it`,
+  "not-confirmed": (result) => `fixed in ${short(result.commit)}, but not confirmed: ${readerNames(result.readers)} says ${clip(result.evidence)}`,
+  "no-verdict": (result) => `fixed in ${short(result.commit)}, with no verdict: ${readerNames(result.readers)} gave none (${result.evidence})`
+};
+
+// The fixer's answer, for a finding it left unchanged.
+const declinedBy = (result) => (result.outcome === null ? "the fixer changed nothing and wrote no report"
+  : DECLINED.has(result.outcome) ? `the fixer answered ${result.outcome}: ${result.note}` : `the fixer changed nothing, though it answered ${result.outcome}: ${result.note}`);
+
+// One line per finding that was chosen.
+function outcomeLine(finding) {
+  const result = finding.result;
+  const what = `${finding.number}. ${finding.title}`;
+  if (result.state === "unresolved") {
+    return `${what} — unresolved, which is not a decision to leave it: ${declinedBy(result)}. It is about what the change says of how data is protected, and it is still open.`;
+  }
+  if (result.state === "not-attempted") return `${what} — not attempted, because the fixer changed nothing: ${result.outcome === null ? "it wrote no report" : result.note}.`;
+  return `${what} — ${FIX_PHRASES[result.state](result)}.`;
+}
+
+// Landing step, branch form: uncommitted mode moves the branch back to the
+// reviewed commit and resets only the index to its tree, which leaves the fixes
+// as unstaged edits, and says where the fixes are.
+async function land(options) {
+  const { run, dir } = loadRun(options);
+  const fix = run.fix;
+  if (!fix || fix.phase !== "settled") throw new Stop("The fixes are not ready to land; run the step the last output named.", 2);
+  const site = readJson(fixSitePath(dir));
+  const uncommitted = fix.mode === "uncommitted" && fix.commits.length > 0;
+  if (uncommitted) {
+    const problem = siteProblem(site, fix.tip, { clean: true });
+    if (problem) stopFix(run, dir, problem);
+    try {
+      advanceRef(site.dir, site.ref, site.start, fix.tip);
+      git(site.dir, ["read-tree", site.start]);
+    } catch (error) { stopFix(run, dir, `the branch could not be moved back: ${error.message}`); }
+  }
+  fix.phase = "done";
+  saveRun(dir, run);
+  const record = updateRecord(dir, (entry) => { entry.fix.ended = { state: "landed", reason: null }; });
+  const branch = branchOf(site.ref);
+  const commits = fix.commits.map((entry) => short(entry.commit)).join(", ");
+  const where = fix.commits.length === 0 ? "No fix commit was made, so nothing in the checkout changed."
+    : uncommitted
+      ? `The fixes are uncommitted changes in your working tree, unstaged, and ${branch} is back at ${short(site.start)}; files the fixers added are untracked. `
+        + `Every fix commit (${commits}) is kept under ${fix.reference}: to have them as commits instead, discard these changes and run git merge --ff-only ${fix.reference}.`
+      : `The fixes are ${plural(fix.commits.length, "commit")} on ${branch} above ${short(site.start)}: ${commits}. They are also kept under ${fix.reference}.`;
+  emit({
+    say: [...fix.selected.map((id) => outcomeLine(record.findings.find((finding) => finding.id === id))), "", where, `Record: ${recordPath(dir)}`]
+  });
 }
 
 // --- the command line -----------------------------------------------------------------
@@ -694,11 +1146,16 @@ const USAGE = `usage: review.mjs <step> [options]
   lenses --review <dir> [--answered [--pick <codes>]]       settle which lenses read
   panel  --review <dir>                                      set up where the readers read, and send them
   collect --review <dir>                                     merge what they wrote
-  report --review <dir>                                      render the report, write the record, clean up`;
+  report --review <dir>                                      render the report, write the record, clean up
+  offer  --review <dir>                                      offer to fix what the report found, in the branch form
+  choose --review <dir> --answered --findings <code> --mode <code>   take the answers; fixing begins; --findings typed reads fix-numbers.txt
+  fixed  --review <dir>                                      commit what a fixer changed, then send the next
+  rechecked --review <dir>                                   read the verdicts, then check the branch
+  land   --review <dir>                                      leave the fixes where the person chose, and say where they are`;
 
-const STEPS = { start, intent, lenses, panel, collect, report };
+const STEPS = { start, intent, lenses, panel, collect, report, offer, choose, fixed, rechecked, land };
 const FLAGS = new Set(["line", "skip", "answered"]);
-const VALUED = new Set(["repo", "review", "pick"]);
+const VALUED = new Set(["repo", "review", "pick", "findings", "mode"]);
 
 function parseArgs(argv) {
   const [sub, ...rest] = argv;

@@ -1,7 +1,7 @@
 ---
 description: Review the current branch or a pull request with the panel, and end at a short report
 argument-hint: [<PR number or URL>] [lens …]
-allowed-tools: Read, Write, Bash, AskUserQuestion, Agent(tagteam:reviewer), Agent(tagteam:adversary), Agent(tagteam:codex-runner)
+allowed-tools: Read, Write, Bash, AskUserQuestion, Agent(tagteam:reviewer), Agent(tagteam:adversary), Agent(tagteam:codex-runner), Agent(tagteam:fixer)
 ---
 
 `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root. Questions follow
@@ -10,10 +10,12 @@ allowed-tools: Read, Write, Bash, AskUserQuestion, Agent(tagteam:reviewer), Agen
 `/tagteam:review` reads the current branch's commits against the configured base,
 or one pull request of this repository against its own base, with the lenses the
 person picks, Codex when the configuration uses it, and the adversary. It needs no
-plan or spec. It ends at a short report and a record under `.tagteam/reviews/`.
-It does not change the checkout, the branch or any file, and it sends nothing to
-GitHub. One review runs at a time in a repository: starting one removes the
-throwaway worktree an unfinished review left behind.
+plan or spec. It ends at a short report and a record under `.tagteam/reviews/`,
+and for a branch it then offers to fix what the report found. It changes the
+checkout, the branch or any file only for fixes the person chose, and only
+through the driver: you never commit, reset or edit anything yourself. It sends
+nothing to GitHub. One review runs at a time in a repository: starting one
+removes the throwaway worktree an unfinished review left behind.
 
 You are the orchestrator. `$P/scripts/review.mjs` sequences every step and prints
 everything that comes next: `say` lines to relay as given, `ask` a decision only a
@@ -54,7 +56,7 @@ node "$P/scripts/review.mjs" start --repo "$R" -- '<argument>' '<argument>'
 ```
 
 Then run the command in `next`, step after step, until a step prints a `dispatch`,
-an `ask` or a `report`.
+an `ask` or no `next`.
 
 - **`say`**: relay the lines, as given.
 - **`ask` with `answerFile`**: the change says too little about what it is for.
@@ -81,8 +83,22 @@ an `ask` or a `report`.
   has finished, run `set.arrive` with the label appended in double quotes, relay
   the line it prints, and run the `next` it names; if the agents have not
   finished, end your turn and do the same on each one's finished notice.
-- **`report`**: print it exactly as given, with nothing before or after it, and
-  stop. Do not offer to fix anything.
+- **`report`**: print it exactly as given, with nothing before or after it, then
+  run its `next`.
+- **`ask` with `questions`**: the fix offer. Ask both questions in one
+  `AskUserQuestion` call, the text as given, each with its `options`. Free text
+  under *Other* on the findings question is numbers from the report: write it
+  exactly as typed to `typedFile` with `Write` and run `answers.answered` with
+  ` --findings typed`; otherwise run it with ` --findings ` and the `code` picked.
+  Add ` --mode ` and the `code` picked on the second question. Never put what the
+  person typed on a command line. When the driver asks again, ask again.
+- **Fixing**: the driver sends one fixer at a time, as a `dispatch` and `set`
+  like any other, commits what each one changed itself, and prints the steps
+  that follow in `next`. Relay each `say` line as given, run each `next`, and
+  keep the person's checkout alone: do not edit, commit, reset, stash or switch
+  branches. A step that stops names what it found and where the fixes are:
+  relay it and do nothing about it. The last step prints the outcome, one line
+  per finding and where the fixes are: print it exactly as given and stop.
 
 The driver decides the rounds, the lenses' settings, what is re-sent and what is
 a clean result. A reader that never reported is named in the report's first line,

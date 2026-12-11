@@ -143,10 +143,35 @@ makes the offer only once the plan is released for another run to take it.
 repository, with the lenses you choose. It needs no plan. The adversary, and Codex when it is
 on, read every review as well. It asks what the change is for when the pull request or the
 commits say too little, and which lenses to use when you name none. It ends at a short
-report and a record under `.tagteam/reviews/`. It changes nothing in your checkout and
-sends nothing to GitHub. A pull request that is not the clean commit you have checked out
-is read from a throwaway worktree outside the repository. Run one review at a time in a
-repository.
+report and a record under `.tagteam/reviews/`. It sends nothing to GitHub. A pull request
+that is not the clean commit you have checked out is read from a throwaway worktree outside
+the repository. Run one review at a time in a repository.
+
+After the report of a branch review it offers to fix what the report found, and asks two
+things at once: which findings (all of them, only the blocking ones, none, or the numbers
+you type) and how the fixes land. Each chosen finding is fixed on its own, one after another,
+and the commit for it is made by tagteam, not by the fixer, with one trailer line saying it
+is a tagteam review fix and nothing else. The readers who raised a finding then check it once,
+and you get one line per finding: confirmed, not confirmed with the reader's reason, no
+verdict from a reader, or not attempted because the fixer changed nothing. A finding that
+says something false about how your data is protected is never left as an ordinary decline:
+if the fixer will not or cannot fix it, it is reported as unresolved. Fixing a pull request
+is not available yet.
+
+- **Committed** leaves one commit per finding on your branch.
+- **Uncommitted** puts the branch back where it was and leaves the fixes as edits in your
+  working tree, unstaged; files a fixer added are untracked.
+
+Do not edit files, commit or switch branches in the checkout while the fixes run: a change
+made then is committed with the finding being fixed. Before each fixer and before each
+branch move, tagteam checks that you are still on the branch, that it is where its last
+commit left it and that the tree is clean, and if not it stops and says what it found. It
+repairs nothing and does not resume.
+
+Every fix commit, in both modes, is also kept under `refs/tagteam/reviews/<review name>`, which
+is not a branch or a tag and which the outcome names. To have the fixes back as commits after
+choosing Uncommitted, discard the edits and run
+`git merge --ff-only refs/tagteam/reviews/<review name>`.
 
 ### Updating
 
@@ -244,7 +269,7 @@ newcomer would change:
 |---|---|
 | `useCodex` | Codex on or off, asked first as whether Codex should review as a second reader, alongside Claude. Run `/tagteam:configure --reconfigure` to change it. With it off, nothing checks for or calls Codex and configure asks no Codex model or effort. [How it works](#how-it-works) has what a review consists of either way |
 | `models`, `effort` | The `lead` and `worker` models, and an effort for each job: the implementer, fixer and adversary at `high` by default, lens reviewers at `medium`, and re-checks, which only say whether one fix landed, at `low`. `codex` entries apply only with Codex on |
-| `lensSettings` | A lens's own `model` and `effort` in the review panel, such as `"security": { "model": "opus", "effort": "high" }`. It applies to lens reviewers only, falls back to `models` and `effort`, shows in the panel line and costs that lens on every round |
+| `lensSettings` | A lens's own `model` and `effort` in the review panel, such as `"security": { "model": "opus", "effort": "high" }`. It applies to lens reviewers only, falls back to `models` and `effort`, shows in the panel line and costs that lens on every round. `/tagteam:review` also checks that lens's fixed findings at it |
 | `reviewers.roster`, `reviewers.default` | The lenses a plan may assign and those every spec gets. Every default lens is one more reader on every round |
 | `planBranch`, `carry`, `mergeWithOpenFindings` | Whether a plan's specs merge into a branch of their own without waiting, and whether a spec whose fix rounds ran out may merge with its open findings disclosed (`carry`: findings that may be carried; `mergeWithOpenFindings`: more). See [Shipping a plan as one](docs/shipping.md#shipping-a-plan-as-one) |
 | `limits`, `ciWaitSec`, `ciStartWaitSec` | Fix rounds, CI repairs, carried findings and follow-up units, and how long to wait for checks |

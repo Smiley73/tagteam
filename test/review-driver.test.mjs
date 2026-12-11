@@ -6,84 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { git, stage, write, findings, major, mergingEnv, arriveAll, resultOf } from "./ship-stage.mjs";
+import { git, write, major, arriveAll, resultOf } from "./ship-stage.mjs";
+import { answer, follow, review, reviewDir, stageBranch, stagePull, start, status, toPanel, where } from "./review-stage.mjs";
 import { isInsideRepository, repositoryWorktreeDir } from "../scripts/lib/worktree-home.mjs";
 
-const root = path.resolve(import.meta.dirname, "..");
-const REVIEW = path.join(root, "scripts", "review.mjs");
-const SUB = "export const add = (a, b) => a + b;\nexport const sub = (a, b) => a - b;\n";
-
-// A repository on a feature branch, one commit above main. `message` is the
-// commit's whole message.
-function stageBranch({ message = "Add sub\n\nSubtraction, for the till." } = {}) {
-  const staged = stage();
-  const { config } = staged;
-  const env = {
-    ...process.env, ...mergingEnv(staged.dir), TAGTEAM_RUN_ID: "", TAGTEAM_SESSION_ID: "", XDG_STATE_HOME: path.join(staged.dir, "state")
-  };
-  git(staged.repo, "checkout", "-b", "feature");
-  fs.writeFileSync(path.join(staged.repo, "app.js"), SUB);
-  git(staged.repo, "commit", "-am", message);
-  return { ...staged, config, env };
-}
-
-// The same repository with pull request 7 on its origin: a commit made in a
-// second clone, on `feature` and on `refs/pull/7/head`, so that this checkout
-// has neither the branch nor the commit. The checkout stays on main.
-function stagePull({ body = "Adds subtraction.", headRepo } = {}) {
-  const staged = stageBranch();
-  git(staged.repo, "checkout", "main");
-  git(staged.repo, "branch", "-D", "feature");
-  const clone = path.join(staged.dir, "clone");
-  spawnSync("git", ["clone", "-q", path.join(staged.dir, "origin.git"), clone]);
-  git(clone, "config", "user.email", "t@example.com");
-  git(clone, "config", "user.name", "t");
-  git(clone, "config", "commit.gpgsign", "false");
-  git(clone, "checkout", "-q", "-b", "feature");
-  fs.writeFileSync(path.join(clone, "app.js"), SUB);
-  git(clone, "commit", "-qam", "Add sub");
-  git(clone, "push", "-q", "origin", "feature", "feature:refs/pull/7/head");
-  const pull = { number: 7, branch: "feature", base: "main", title: "Add sub", body, state: "OPEN", url: "https://example.invalid/pull/7" };
-  write(staged.env.GH_STUB_STATE, { pulls: [{ ...pull, ...(headRepo === undefined ? {} : { headRepo }) }] });
-  return { ...staged, head: git(clone, "rev-parse", "HEAD") };
-}
-
-function review(staged, step, args = [], env = {}) {
-  const result = spawnSync(process.execPath, [REVIEW, step, ...args], { encoding: "utf8", env: { ...staged.env, ...env } });
-  let json = null;
-  try { json = JSON.parse(result.stdout); } catch {}
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr, json };
-}
-
-const start = (staged, ...words) => review(staged, "start", ["--repo", staged.repo, "--", ...words]);
-const reviewDir = (result) => /--review "(.*)"$/.exec(result.json.next)[1];
-// Runs a step named by `next`, as the command does.
-function follow(staged, result, ...extra) {
-  const [, step] = /review\.mjs" (\w+) /.exec(result.json.next);
-  const done = review(staged, step, ["--review", reviewDir(result), ...extra]);
-  assert.equal(done.status, 0, `${step}: ${done.stderr}`);
-  return done;
-}
-
-// Up to the panel having been sent, for a review of `words`.
-function toPanel(staged, ...words) {
-  let step = start(staged, ...words);
-  assert.equal(step.status, 0, step.stderr);
-  while (!step.json.dispatch) step = follow(staged, step);
-  return step;
-}
-
-// The readers stood in for: each writes the findings it is given, or nothing.
-function answer(panel, reviewed, byReader = {}) {
-  for (const dispatch of panel.json.dispatch) {
-    const reader = /^Lens: (.*)$/m.exec(dispatch.prompt)?.[1] ?? (dispatch.agent === "tagteam:codex-runner" ? "codex" : "adversary");
-    if (byReader[reader] !== null) write(resultOf(dispatch), findings(reader, reviewed, byReader[reader] ?? []));
-  }
-}
-
-const status = (repo) => git(repo, "status", "--porcelain");
-const where = (repo) => ({ head: git(repo, "rev-parse", "HEAD"), branch: git(repo, "branch", "--show-current"), status: status(repo) });
 const sha = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
 test("a tracked edit, an untracked file, the base branch, a branch with nothing above the base and a detached HEAD each refuse with their own line and send no reader", () => {

@@ -207,12 +207,22 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                  its base, the target — a branch, or a pull request's number,
                  address, head repository, head branch and head — which readers
                  reported, and every finding as collect emitted it with the
-                 number the report gave it, its file and its line; a fix slot
-                 that a review leaves empty), intent.md (what the change is
+                 number the report gave it, its file and its line; and a fix
+                 slot, empty until fixes are chosen, then how they landed
+                 (committed or uncommitted), where they were made, the
+                 numbers chosen, the private reference, and how it ended —
+                 landed, or stopped with the reason — with, on each finding
+                 chosen, its result: where it got to, what the fixer said, the
+                 commit it became, and the re-check's verdict, its evidence
+                 and the readers who gave it), intent.md (what the change is
                  for, which the readers judge it against where a spec would
-                 stand), run.json (the driver's notes between steps), sets/,
-                 and rounds/1/ laid out as a round, its review diff the
-                 reviewed change. The folder `.tagteam/reviews/` holds a
+                 stand), run.json (the driver's notes between steps), fix/,
+                 one folder per finding fixed with the finding the fixer was
+                 given and its report, fix-site.json (the directory the fixes
+                 are made in, the ref they advance and the commit they start
+                 from), sets/, and rounds/1/ laid out as a round, its review
+                 diff the reviewed change, then rounds/2/ for the re-check,
+                 its diff the fixes. The folder `.tagteam/reviews/` holds a
                  .gitignore of `*`, written with its first record, so records
                  stay ignored without a line in the repository's own
                  .gitignore                                                 ignored
@@ -222,6 +232,12 @@ $W/.reviews/<id>  the worktree a review of a pull request that is not the
                  slug can take; the report removes it, and so does any step
                  that stops after it exists, and the next review's start
                  removes one an unfinished review left                      removed
+refs/tagteam/reviews/<id>  where every fix commit of a review is kept, whether
+                 the fixes landed as commits or as uncommitted edits: its
+                 first-parent chain from the last fix commit holds them all.
+                 It lives outside refs/heads and refs/tags, so no branch
+                 listing shows it, and it is written after each commit so a
+                 fix that stopped keeps what it made                         kept
 ```
 
 `/tagteam:configure` can move two of the `committed` groups above — the config, and
@@ -336,7 +352,7 @@ shape and is replaced.
 | `effort` | Per job: `implementer`, `fixer`, `reviewer`, `recheck`, `adversary`, `planner`, `codex` (needed only when `useCodex` is on). Measured defaults are high for the three that write or falsify, medium for reviewers and low for re-checks: at high effort more than half of a reviewer's output was its own thinking, and a re-check only has to say whether one fix landed |
 | `reviewers.roster` | Every lens a plan may assign. Each must have a brief, at `$R/.tagteam/lenses/<lens>.md` in this repository or `$P/prompts/lenses/<lens>.md` in the plugin — the repository's wins when both exist, and the validator reports the substitution. A name with a brief in neither place is refused |
 | `reviewers.default` | Lenses applied to every spec unless it drops one. Every lens is one more reader over every round of every spec |
-| `lensSettings` | `{}`, or a map from a lens in `reviewers.roster` to `{model, effort}`, both required, on the Claude models and efforts: that lens's reviewer runs at that pair in the review panel, its one re-send and a plan's resolve-round panel, and every other lens, re-check, adversary, Codex and escalation is unchanged. Each override costs that lens's reviewer at that pair on every round. Missing reads as `{}` |
+| `lensSettings` | `{}`, or a map from a lens in `reviewers.roster` to `{model, effort}`, both required, on the Claude models and efforts: that lens's reviewer runs at that pair in the review panel, its one re-send, a plan's resolve-round panel and a `/tagteam:review` re-check of what that lens raised, and every other lens, a ship's re-check, adversary, Codex and escalation is unchanged. Each override costs that lens's reviewer at that pair on every round. Missing reads as `{}` |
 | `verify[]` | `{command, when: {globs, keywords}, timeoutSec}` |
 | `ciWaitSec` | How long to wait for checks, counted from when one appears; 0 skips CI |
 | `ciStartWaitSec` | How long a pull request whose commit has a workflow that runs on pull requests waits for its first check to appear, 0 to 3600. A missing key reads as 120; 0 turns the start wait off. No check by then stops for a person |
@@ -945,7 +961,7 @@ a new commit appears — and every fix round makes one.
 | `ensure-gitignore.mjs` | Maintain the managed `.gitignore` block |
 | `notify.mjs` | Desktop notification when a run needs a person |
 | `status.mjs` | Inventory for `/tagteam:status` |
-| `review.mjs` | The review driver for `/tagteam:review`: `start`, `intent`, `lenses`, `panel`, `collect`, `report`. Resolves the branch or pull request and its base and refuses what cannot be reviewed, writes the statement of what the change is for, sends the lens readers, Codex and the adversary as one set, merges what they wrote, and renders the report and the record. It never changes the checkout and never reaches GitHub for anything but reading the pull request |
+| `review.mjs` | The review driver for `/tagteam:review`: `start`, `intent`, `lenses`, `panel`, `collect`, `report`, then for a branch `offer`, `choose`, `fixed`, `rechecked`, `land`. Resolves the branch or pull request and its base and refuses what cannot be reviewed, writes the statement of what the change is for, sends the lens readers, Codex and the adversary as one set, merges what they wrote, and renders the report and the record. When the person chooses fixes it sends one fixer per finding, makes each finding's commit itself, has the readers who raised each finding check it once, and lands the fixes as commits or as uncommitted edits; it checks before every fixer and every ref it moves that nothing else moved, and repairs nothing. It never reaches GitHub for anything but reading the pull request |
 | `list-reviewers.mjs` | Every lens the repository can review with, for `/tagteam:list-reviewers`: description, whether the brief is the repository's own, and whether it is a default; whether Codex runs. Read-only, and tolerant of a missing configuration |
 | `running-plugin.mjs` | Which snapshot is executing, and which executed files it differs from this checkout on |
 
