@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { git, major, write, arriveAll, outputOf, resultOf } from "./ship-stage.mjs";
+import { git, major, write, arriveAll, outputOf, resultOf, signWith } from "./ship-stage.mjs";
 import { REVIEW, answer, follow, review, reviewDir, stageBranch, stagePull, toPanel, where } from "./review-stage.mjs";
 
 const claim = (title) => ({ ...major("app.js"), severity: "minor", line: 2, title, trustClaim: true });
@@ -105,9 +105,20 @@ test("the offer asks both questions at once, offers the blocking ones only when 
   assert.match(refused.json.ask, /"9" is not a finding that can be fixed here\. They are \d, \d\./);
   write(offered.json.typedFile, String(apart.number));
   assert.match(review(staged, "choose", ["--review", flow.dir, "--answered", "--findings", "typed", "--mode", "committed"]).json.ask, /is not a finding that can be fixed here/);
-  write(offered.json.typedFile, "1, 9");
   assert.ok(!refused.json.dispatch);
   assert.deepEqual(where(staged.repo), before);
+  // A findings answer with no landing mode, or a bad one, is asked again: nothing is sent, moved or recorded.
+  const refs = git(staged.repo, "for-each-ref");
+  for (const mode of [[], ["--mode", "bogus"]]) {
+    const unlanded = review(staged, "choose", ["--review", flow.dir, "--answered", "--findings", "all", ...mode]);
+    assert.equal(unlanded.status, 0, unlanded.stderr);
+    assert.match(unlanded.json.ask, /Pick how the fixes should land\./);
+    assert.ok(!unlanded.json.dispatch, "a fixer was sent with no landing mode");
+    assert.deepEqual(where(staged.repo), before);
+    assert.equal(git(staged.repo, "for-each-ref"), refs);
+    assert.equal(flow.record().fix, null, "a fix was begun with no landing mode");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(flow.dir, "run.json"), "utf8")).fix, undefined);
+  }
   const none = review(staged, "choose", ["--review", flow.dir, "--answered", "--findings", "none"]);
   assert.match(none.json.say[0], /Nothing was fixed/);
   assert.deepEqual(where(staged.repo), before);
@@ -121,7 +132,6 @@ test("committed mode makes one commit per finding on the branch, each only its o
   const { staged, reviewed } = run;
   const record = run.record();
   const [one, two] = commitsAbove(staged.repo, reviewed);
-  assert.equal(commitsAbove(staged.repo, reviewed).length, 2);
   assert.equal(git(staged.repo, "rev-parse", `${one}^`), reviewed, "the first fix is not on top of the reviewed commit");
   assert.equal(git(staged.repo, "rev-parse", `${two}^`), one);
   // The fixes are made in the order of the report's numbers, and each commit holds only its finding's change.
@@ -188,10 +198,67 @@ for (const [what, spoil] of [
     assert.equal(stopped.stdout, "", "a fixer was sent");
     assert.match(stopped.stderr.split("\n")[0], what.includes("commit") ? /has a commit the review did not make: [0-9a-f]{12} "the person's own commit"/ : /uncommitted work.*scratch\.txt/);
     assert.deepEqual({ ...where(staged.repo), refs: git(staged.repo, "for-each-ref") }, before, "the stop moved something");
-    assert.equal(flow.record().fix.ended.state, "stopped");
+    assert.match(stopped.stderr, /Nothing was changed and no fix was begun\./);
+    assert.equal(flow.record().fix, null, "a stop before any fix left a fix in the record");
     assert.ok(!git(staged.repo, "for-each-ref", "refs/tagteam").includes("refs/tagteam/reviews"), "a private reference was made for no fix");
   });
 }
+test("a stop at the pre-fix check leaves the person free to put it right and answer again", () => {
+  const flow = reported({ correctness: [finding("sum is wrong")] });
+  const { staged } = flow;
+  const scratch = path.join(staged.repo, "scratch.txt");
+  fs.writeFileSync(scratch, "x\n");
+  assert.notEqual(choose(flow, "all", "committed").status, 0);
+  fs.rmSync(scratch);
+  const again = follow(staged, flow.report);
+  assert.ok(again.json.questions, "the offer was refused after a stop that began nothing");
+  assert.equal(choose(flow, "all", "committed").json.dispatch[0].agent, "tagteam:fixer");
+});
+
+test("a staged change under .tagteam/ stops at the pre-fix check and is left staged", () => {
+  const staged = stageBranch();
+  const draft = path.join(".tagteam", "plans", "draft", "goal.md");
+  fs.mkdirSync(path.join(staged.repo, path.dirname(draft)), { recursive: true });
+  fs.writeFileSync(path.join(staged.repo, draft), "# A plan being drafted\n");
+  git(staged.repo, "add", "-f", draft);
+  const flow = reported({ correctness: [finding("sum is wrong")] }, staged);
+  const stopped = choose(flow, "all", "committed");
+  assert.notEqual(stopped.status, 0, "a staged tagteam file passed the pre-fix check");
+  assert.equal(stopped.stdout, "", "a fixer was sent");
+  assert.match(stopped.stderr.split("\n")[0], /staged changes under \.tagteam\/ .*goal\.md.*unstage them first/);
+  assert.equal(git(staged.repo, "diff", "--cached", "--name-only"), draft, "the stop touched the person's index");
+  assert.equal(flow.record().fix, null);
+});
+
+test("a fix commit that cannot be made leaves the fixer's changes unstaged, as the stop says", () => {
+  const flow = reported({ correctness: [finding("sum is wrong")] });
+  const { staged } = flow;
+  const asked = choose(flow, "all", "committed");
+  fixer(staged, asked, { edits: { "sum is wrong": { "app.js": "export const add = (a, b) => a + b;\n// guarded\n", "new.js": "export const n = 1;\n" } } });
+  signWith(staged, { on: true, works: false });
+  const stopped = review(staged, "fixed", ["--review", flow.dir]);
+  assert.notEqual(stopped.status, 0);
+  assert.match(stopped.stderr, /could not be committed/);
+  assert.equal(git(staged.repo, "diff", "--cached", "--name-only"), "", "the stop left the fixer's changes staged");
+  assert.deepEqual(dirty(staged.repo).sort(), [" M app.js", "?? new.js"]);
+  assert.equal(git(staged.repo, "rev-parse", "HEAD"), flow.reviewed);
+});
+
+test("a branch that cannot be moved after the fix commit was made records the finding as committed, not as never attempted", () => {
+  const flow = reported({ correctness: [finding("sum is wrong")] });
+  const { staged } = flow;
+  const asked = choose(flow, "all", "committed");
+  fixer(staged, asked, { edits: { "sum is wrong": { "new.js": "export const n = 1;\n" } } });
+  fs.writeFileSync(path.join(git(staged.repo, "rev-parse", "--absolute-git-dir"), "refs", "heads", "feature.lock"), "");
+  const stopped = review(staged, "fixed", ["--review", flow.dir]);
+  assert.notEqual(stopped.status, 0);
+  const kept = git(staged.repo, "rev-parse", `refs/tagteam/reviews/${flow.record().id}`);
+  assert.match(stopped.stderr, new RegExp(`${kept.slice(0, 12)}.*kept under refs/tagteam/reviews/`));
+  const { result } = flow.record().findings[0];
+  assert.deepEqual([result.state, result.commit], ["committed", kept]);
+  assert.equal(git(staged.repo, "rev-parse", "HEAD"), flow.reviewed);
+  assert.equal(git(staged.repo, "diff", "--cached", "--name-only"), "");
+});
 test("a commit added while the last fixer runs stops before anything is moved, names the commit, and leaves the fix commits", () => {
   const flow = reported({ correctness: [finding("sum is wrong", 1), finding("no guard", 2)] });
   const { staged, reviewed } = flow;

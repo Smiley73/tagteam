@@ -754,7 +754,11 @@ function siteProblem(site, tip, { clean }) {
     return `${name} is at ${short(at)} now and no longer holds ${short(tip)}, the last commit the review made`;
   }
   const dirt = clean ? dirtOf(site.dir) : "";
-  return dirt === "" ? null : `there is uncommitted work in ${site.dir} (${firstLine(dirt)})`;
+  if (dirt !== "") return `there is uncommitted work in ${site.dir} (${firstLine(dirt)})`;
+  // dirtOf leaves .tagteam/ out, but a staged entry there would stay in the index
+  // when a fix commit is made from it.
+  const staged = clean ? git(site.dir, ["diff", "--cached", "--name-only", tip, "--", ".tagteam"], { allowFailure: true }).stdout.trim() : "";
+  return staged === "" ? null : `there are staged changes under .tagteam/ in ${site.dir} (${firstLine(staged)}); unstage them first`;
 }
 
 function tagteamChange(site, before) {
@@ -776,7 +780,11 @@ function stopFix(run, dir, problem) {
   updateRecord(dir, (record) => {
     record.fix.ended = { state: "stopped", reason: problem };
     for (const finding of record.findings) {
-      if (finding.result?.state === "chosen") finding.result = { state: "not-attempted", note: "the fix stopped before this finding's work was committed" };
+      if (finding.result?.state !== "chosen") continue;
+      const made = fix.commits.find((entry) => entry.id === finding.id);
+      finding.result = made
+        ? { state: "committed", commit: made.commit, note: `the fix stopped before the branch was moved to this commit, which is kept under ${fix.reference}` }
+        : { state: "not-attempted", note: "the fix stopped before this finding's work was committed" };
     }
   });
   const made = fix.commits.map((entry) => short(entry.commit));
@@ -873,6 +881,9 @@ async function choose(options) {
 export async function beginFixes(options, { site, mode, numbers }) {
   const { run, dir, config } = loadRun(options);
   const findings = readRecord(dir).findings.filter((finding) => numbers.includes(finding.number));
+  // Before anything is written, so that a person who puts it right can answer again.
+  const problem = siteProblem(site, site.start, { clean: true });
+  if (problem) throw new Stop(`${problem}. Nothing was changed and no fix was begun. Put that right, then run ${nextCommand("offer", dir)} to answer again.`);
   writeJson(fixSitePath(dir), site);
   run.fix = {
     phase: "fixing", mode, selected: findings.map((finding) => finding.id), index: 0, set: null, tip: site.start, commits: [],
@@ -883,8 +894,6 @@ export async function beginFixes(options, { site, mode, numbers }) {
     record.fix = { mode, site, reference: run.fix.reference, selected: findings.map((finding) => finding.number), ended: null };
     for (const finding of findings) record.findings.find((entry) => entry.id === finding.id).result = { state: "chosen" };
   });
-  const problem = siteProblem(site, site.start, { clean: true });
-  if (problem) stopFix(run, dir, problem);
   await sendFixer(run, dir, config, [DONT_EDIT]);
 }
 
@@ -954,6 +963,8 @@ async function fixed(options) {
       fix.commits.push({ id: finding.id, commit });
       advanceRef(site.dir, site.ref, commit, fix.tip);
     } catch (error) {
+      // fixCommit staged what the fixer changed; the pre-fix check proved the index clean, so the stop leaves it as it found it.
+      git(site.dir, ["read-tree", "HEAD"], { allowFailure: true });
       stopFix(run, dir, `finding ${finding.number}'s fix could not be committed: ${error.message}`);
     }
     fix.tip = commit;

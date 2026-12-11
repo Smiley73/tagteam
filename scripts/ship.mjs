@@ -81,9 +81,8 @@ import {
   baseVersionAt, changedLinesAt, declaredIncrease, describeEntry, nextVersion, readLinesAt, resetValuesAt, scriptedMergeProblem,
   setVersionText, versionConditionAt, versionLines, versionOnlyAt
 } from "./lib/version-lines.mjs";
-import { runnerDispatch, writeCodexCommand } from "./lib/codex-command.mjs";
 import {
-  adversaryDispatch, agent, codexForm, codexRecheckDispatch, codexReviewDispatch, codexWithDiff, conventionsLine, conventionsPath, fixerDispatch,
+  adversaryDispatch, agent, codexRecheckDispatch, codexReviewDispatch, conventionsLine, fixerDispatch,
   lensJobOf, ownLensJob, recheckDispatch, reviewerDispatch, validateLine, verifyCommandsLine
 } from "./lib/panel-dispatch.mjs";
 import { effortRefusal } from "./lib/effort-ladder.mjs";
