@@ -925,6 +925,7 @@ a new commit appears — and every fix round makes one.
 | `ensure-gitignore.mjs` | Maintain the managed `.gitignore` block |
 | `notify.mjs` | Desktop notification when a run needs a person |
 | `status.mjs` | Inventory for `/tagteam:status` |
+| `list-reviewers.mjs` | Every lens the repository can review with, for `/tagteam:list-reviewers`: description, whether the brief is the repository's own, and whether it is a default; whether Codex runs. Read-only, and tolerant of a missing configuration |
 | `running-plugin.mjs` | Which snapshot is executing, and which executed files it differs from this checkout on |
 
 ## The running snapshot
