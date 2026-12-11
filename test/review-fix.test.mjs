@@ -80,6 +80,17 @@ function twoFixes(mode) {
   return { ...flow, asked, titles, recheck };
 }
 
+// Every fixer of a fix stood in for in turn; ends at the step after the last one.
+function fixEach(staged, asked, options) {
+  let step = asked;
+  while (step.json.dispatch?.[0]?.agent === "tagteam:fixer") {
+    fixer(staged, step, options);
+    step = follow(staged, asked);
+  }
+  return step;
+}
+const gitDir = (repo) => git(repo, "rev-parse", "--absolute-git-dir");
+
 test("the offer asks both questions at once, offers the blocking ones only when both kinds exist, and changes nothing", () => {
   const staged = stageBranch();
   const before = where(staged.repo);
@@ -182,6 +193,11 @@ test("uncommitted mode moves the branch back and leaves the fixes as unstaged ed
   assert.deepEqual(commitsAbove(staged.repo, reviewed, `refs/tagteam/reviews/${record.id}`), [one, two]);
   assert.match(landed.json.say.find((line) => /uncommitted changes in your working tree/.test(line)), new RegExp(`kept under refs/tagteam/reviews/${record.id}`));
   assert.equal(record.fix.ended.state, "landed");
+  // The advice the landing line gives gets the fixes back as commits, added files and all.
+  assert.match(landed.json.say.find((line) => /uncommitted changes in your working tree/.test(line)), new RegExp(`run git reset --hard refs/tagteam/reviews/${record.id}`));
+  git(staged.repo, "reset", "--hard", `refs/tagteam/reviews/${record.id}`);
+  assert.equal(git(staged.repo, "rev-parse", "refs/heads/feature"), two);
+  assert.deepEqual(dirty(staged.repo), []);
 });
 
 for (const [what, spoil] of [
@@ -432,6 +448,7 @@ test("a fix site that is a detached worktree advances that worktree's HEAD and l
   assert.match(asked.json.dispatch[0].prompt, new RegExp(`Worktree \\(work only beneath this path\\): ${tree}`));
   fixer(staged, asked, { edits: { "sum is wrong": { "sum.js": "export const x = 1;\n" } } });
   const recheck = follow(staged, asked);
+  assert.match(recheck.json.dispatch[0].prompt, new RegExp(`The post-fix worktree \\(read the surrounding source there.*\\): ${tree}$`, "m"), "the lens reader was not told where the fixed source is");
   const fix = git(tree, "rev-parse", "HEAD");
   assert.notEqual(fix, reviewed, "the worktree's HEAD did not advance");
   assert.equal(git(tree, "rev-parse", "HEAD^"), reviewed);
@@ -450,4 +467,160 @@ test("a fix site that is a detached worktree advances that worktree's HEAD and l
   assert.deepEqual(ended.json.say, ["Fixing a pull request is not available yet."]);
   assert.equal(ended.json.questions, undefined);
   assert.equal(ended.json.next, undefined);
+});
+
+test("a trust claim whose fixer changed files and then declined is committed and re-checked, yet stays unresolved whatever the reader says", () => {
+  const flow = reported({ adversary: [claim("says nothing leaves the machine")] });
+  const asked = choose(flow, "all", "committed");
+  const recheck = fixEach(flow.staged, asked, {
+    edits: { "says nothing leaves the machine": { "sum.js": "export const x = 1;\n" } },
+    outcomes: { "says nothing leaves the machine": ["failed", "could not make the text true"] }
+  });
+  const tip = git(flow.staged.repo, "rev-parse", "HEAD");
+  assert.notEqual(tip, flow.reviewed, "the partial edit was not committed");
+  readers(recheck, flow.record, (reader, ids) => ids.map((id) => ({ id, resolved: true, evidence: "the text reads fine" })), tip);
+  const landed = follow(flow.staged, follow(flow.staged, recheck));
+  const result = flow.record().findings[0].result;
+  assert.deepEqual([result.state, result.commit, result.verdict, result.outcome], ["unresolved", tip, "resolved", "failed"]);
+  const line = landed.json.say.find((entry) => entry.includes(". says nothing leaves the machine —"));
+  assert.match(line, /unresolved, which is not a decision to leave it: the fixer answered failed: could not make the text true\./);
+  assert.doesNotMatch(line, /confirmed|fixed in/);
+});
+
+for (const [what, leave, said] of [
+  ["another branch", (repo) => git(repo, "checkout", "-q", "-b", "elsewhere"), /HEAD is on elsewhere now, and the fixes are made on feature/],
+  ["a detached HEAD", (repo) => git(repo, "checkout", "-q", "--detach"), /HEAD is detached now, and the fixes are made on feature/]
+]) {
+  test(`HEAD left on ${what} while a fixer ran stops before anything is committed`, () => {
+    const flow = reported({ correctness: [finding("sum is wrong")] });
+    const asked = choose(flow, "all", "committed");
+    fixer(flow.staged, asked, { edits: { "sum is wrong": { "sum.js": "export const x = 1;\n" } } });
+    leave(flow.staged.repo);
+    const stopped = review(flow.staged, "fixed", ["--review", flow.dir]);
+    assert.notEqual(stopped.status, 0, "a fix was committed with HEAD off the branch");
+    assert.match(stopped.stderr.split("\n")[0], said);
+    assert.equal(git(flow.staged.repo, "rev-parse", "refs/heads/feature"), flow.reviewed);
+    assert.equal(git(flow.staged.repo, "rev-parse", "HEAD"), flow.reviewed);
+    assert.ok(!git(flow.staged.repo, "for-each-ref", "refs/tagteam").includes("refs/tagteam/reviews"), "a private reference was made");
+    assert.equal(flow.record().fix.ended.state, "stopped");
+  });
+}
+
+test("a verdict file off the schema, by another reader, or without the finding's id is no verdict, and Codex is re-checked through its runner", () => {
+  const flow = reported({ correctness: [finding("sum is wrong", 1)], adversary: [finding("overflows", 1)], codex: [finding("no guard", 2)] });
+  const asked = choose(flow, "all", "committed");
+  const recheck = fixEach(flow.staged, asked, { edits: { "sum is wrong": { "a.js": "export const a = 1;\n" }, overflows: { "b.js": "export const b = 1;\n" }, "no guard": { "c.js": "export const c = 1;\n" } } });
+  const tip = git(flow.staged.repo, "rev-parse", "HEAD");
+  assert.deepEqual(recheck.json.dispatch.map(readerOf).sort(), ["adversary", "codex", "correctness"]);
+  const runner = recheck.json.dispatch.find((dispatch) => dispatch.agent === "tagteam:codex-runner");
+  const round = path.join(flow.dir, "rounds", "2");
+  const command = fs.readFileSync(`${resultOf(runner)}.cmd.sh`, "utf8");
+  assert.ok(command.includes(path.join(round, "unfinished.json")), "Codex was not given the round's items file");
+  assert.ok(command.includes(tip), "Codex was not told the last fix commit");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(round, "unfinished.json"), "utf8")), { candidate: tip, candidates: [], items: [] });
+  const idOf = (reader) => flow.record().findings.find((entry) => entry.lens === reader).id;
+  for (const dispatch of recheck.json.dispatch) {
+    const reader = readerOf(dispatch);
+    const id = idOf(reader);
+    const files = {
+      correctness: { lens: "correctness", candidate: tip, rulings: [], verdicts: [{ id, resolved: true }] },
+      adversary: { lens: "correctness", candidate: tip, rulings: [], verdicts: [{ id, resolved: true, evidence: "fine" }] },
+      codex: { lens: "codex", candidate: tip, rulings: [], verdicts: [] }
+    };
+    write(resultOf(dispatch), files[reader]);
+  }
+  arriveAll(recheck);
+  const lines = follow(flow.staged, follow(flow.staged, recheck)).json.say;
+  const lineOf = (title) => lines.find((line) => line.includes(`. ${title} —`));
+  assert.match(lineOf("sum is wrong"), /the correctness reviewer gave none \(its file does not match the recheck schema/);
+  assert.match(lineOf("overflows"), /the adversary gave none \(its file holds verdicts by correctness\)/);
+  assert.match(lineOf("no guard"), /Codex gave none \(its file has no verdict for this finding\)/);
+  assert.deepEqual(flow.record().findings.map((entry) => entry.result.state), ["no-verdict", "no-verdict", "no-verdict"]);
+});
+
+test("a job whose effort is misspelled stops before anything is written, and answering again works once it is put right", () => {
+  const flow = reported({ correctness: [finding("sum is wrong")] });
+  const configFile = path.join(flow.staged.repo, ".tagteam", "config.json");
+  const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  const before = git(flow.staged.repo, "for-each-ref");
+  for (const [key, job] of [["recheck", "recheck-lens"], ["fixer", "fix"]]) {
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, effort: { ...config.effort, [key]: "lowish" } }, null, 2));
+    const stopped = review(flow.staged, "choose", ["--review", flow.dir, "--answered", "--findings", "all", "--mode", "uncommitted"]);
+    assert.notEqual(stopped.status, 0);
+    assert.equal(stopped.stdout, "", "a fixer was sent");
+    assert.match(stopped.stderr.split("\n")[0], new RegExp(`the ${job} job's dispatch .* has the effort "lowish"`));
+    assert.match(stopped.stderr, /Nothing was changed and no fix was begun\. Put that right, then ask to fix again\.\nTo ask again, run: node .*review\.mjs" offer /);
+    assert.equal(flow.record().fix, null, "a fix was begun");
+    assert.equal(git(flow.staged.repo, "for-each-ref"), before);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(flow.dir, "run.json"), "utf8")).fix, undefined);
+  }
+  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  assert.ok(follow(flow.staged, flow.report).json.questions, "the offer was refused after a stop that began nothing");
+  assert.equal(choose(flow, "all", "uncommitted").json.dispatch[0].agent, "tagteam:fixer");
+});
+
+test("a refusal after the fixes were made ends the fix as a stop that names the commits, and the run is not left to crash", () => {
+  const flow = reported({ correctness: [finding("sum is wrong")] });
+  const asked = choose(flow, "all", "uncommitted");
+  fixer(flow.staged, asked, { edits: { "sum is wrong": { "sum.js": "export const x = 1;\n" } } });
+  // The round the re-check writes into already holds a diff, which the round store refuses to rewrite.
+  fs.mkdirSync(path.join(flow.dir, "rounds", "2"), { recursive: true });
+  fs.writeFileSync(path.join(flow.dir, "rounds", "2", "review.diff"), "left behind\n");
+  const stopped = review(flow.staged, "fixed", ["--review", flow.dir]);
+  const [fix] = commitsAbove(flow.staged.repo, flow.reviewed);
+  assert.notEqual(stopped.status, 0);
+  assert.match(stopped.stderr, new RegExp(`1 fix commit was made, ${fix.slice(0, 12)}, and is kept under refs/tagteam/reviews/\\S+ feature now holds it, above ${flow.reviewed.slice(0, 12)}, and was not moved back`));
+  assert.equal(flow.record().fix.ended.state, "stopped");
+  assert.deepEqual([flow.record().findings[0].result.state, flow.record().findings[0].result.commit], ["committed", fix]);
+  const again = review(flow.staged, "fixed", ["--review", flow.dir]);
+  assert.equal(again.status, 2, "a stopped fix was run again");
+  assert.doesNotMatch(again.stderr, /TypeError|undefined/);
+});
+
+test("a private reference that cannot be updated still lists the commit just made, and the fixer's changes are left unstaged", () => {
+  const flow = reported({ correctness: [finding("sum is wrong")] });
+  const asked = choose(flow, "all", "committed");
+  fixer(flow.staged, asked, { edits: { "sum is wrong": { "new.js": "export const n = 1;\n" } } });
+  const reference = path.join(gitDir(flow.staged.repo), "refs", "tagteam", "reviews");
+  fs.mkdirSync(reference, { recursive: true });
+  fs.writeFileSync(path.join(reference, `${flow.record().id}.lock`), "");
+  const stopped = review(flow.staged, "fixed", ["--review", flow.dir]);
+  assert.notEqual(stopped.status, 0);
+  const made = JSON.parse(fs.readFileSync(path.join(flow.dir, "run.json"), "utf8")).fix.commits[0].commit;
+  assert.match(stopped.stderr, new RegExp(`was committed as ${made.slice(0, 12)}, but a reference could not be moved to it`));
+  assert.match(stopped.stderr, new RegExp(`1 fix commit was made, ${made.slice(0, 12)}, and is not under refs/tagteam/reviews/\\S+ feature does not hold it\\.$`, "m"));
+  assert.deepEqual([flow.record().findings[0].result.state, flow.record().findings[0].result.commit], ["committed", made]);
+  assert.equal(git(flow.staged.repo, "rev-parse", "HEAD"), flow.reviewed);
+  assert.equal(git(flow.staged.repo, "diff", "--cached", "--name-only"), "", "the stop left the fixer's changes staged");
+});
+
+test("a landing whose index cannot be reset says the branch is back, and does not say it could not be moved", () => {
+  const run = twoFixes("uncommitted");
+  const { staged, reviewed } = run;
+  const [, two] = commitsAbove(staged.repo, reviewed);
+  readers(run.recheck, run.record, (reader, ids) => ids.map((id) => ({ id, resolved: true, evidence: "fine" })), two);
+  const settled = follow(staged, run.recheck);
+  fs.writeFileSync(path.join(gitDir(staged.repo), "index.lock"), "");
+  const stopped = review(staged, "land", ["--review", run.dir]);
+  assert.notEqual(stopped.status, 0);
+  assert.match(stopped.stderr.split("\n")[0], new RegExp(`feature is back at ${reviewed.slice(0, 12)}, but its index could not be reset`));
+  assert.doesNotMatch(stopped.stderr, /could not be moved back/);
+  assert.equal(git(staged.repo, "rev-parse", "refs/heads/feature"), reviewed);
+  assert.equal(run.record().fix.ended.state, "stopped");
+  assert.ok(settled.json.next);
+});
+
+test("a fix commit leaves a staged change under .tagteam/ alone and refuses it, whoever calls it", async () => {
+  const { fixCommit } = await import("../scripts/lib/fix-commit.mjs");
+  const staged = stageBranch();
+  const parent = git(staged.repo, "rev-parse", "HEAD");
+  const draft = path.join(".tagteam", "plans", "draft", "goal.md");
+  fs.mkdirSync(path.join(staged.repo, path.dirname(draft)), { recursive: true });
+  fs.writeFileSync(path.join(staged.repo, draft), "# A plan being drafted\n");
+  git(staged.repo, "add", "-f", draft);
+  fs.writeFileSync(path.join(staged.repo, "app.js"), "export const changed = 1;\n");
+  assert.throws(() => fixCommit(staged.repo, { configPath: path.join(staged.repo, ".tagteam", "config.json"), parent, message: "Fix: x" }),
+    /staged changes under \.tagteam\/ \(.*goal\.md\).*unstage them first/);
+  assert.equal(git(staged.repo, "diff", "--cached", "--name-only"), draft, "the draft was unstaged or something else was staged");
+  assert.equal(git(staged.repo, "rev-parse", "HEAD"), parent);
 });

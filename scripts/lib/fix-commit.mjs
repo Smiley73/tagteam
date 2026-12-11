@@ -46,25 +46,42 @@ export function gpgsignIn(dir, { shared = false } = {}) {
 /**
  * One commit made in `dir` out of everything its working tree changed, `.tagteam/`
  * aside, on top of `parent`: stage, guard-staged, write-tree, commit-tree, in the
- * real index, so that the checkout reads clean once a ref is moved to the
- * commit. Nothing moves a ref here. Signed when git signs, with no key named.
- * Throws, having committed nothing, when the guard refuses or the signer fails.
+ * real index, so that the checkout reads clean once a ref is moved to the commit.
+ * Then each of `moves`, `{ ref, previous }` in order, is advanced to it by
+ * compare-and-swap. Signed when git signs, with no key named.
+ *
+ * Whatever fails, the index is put back to `parent`'s tree, which the caller has
+ * proved it held, so a stop never leaves what the fixer changed staged. A failure
+ * before the commit exists commits nothing; one after it carries the commit as
+ * `error.commit`, so the caller can say it was made. Staged changes under
+ * `.tagteam/` are refused before anything is staged: the staging leaves that
+ * folder out and cannot take them back out of the index.
  */
-export function fixCommit(dir, { configPath, parent, message }) {
-  must(dir, ["add", "-A", "--", ".", ":(exclude).tagteam"]);
-  const guarded = spawnSync(process.execPath, [path.join(SCRIPTS, "guard-staged.mjs"), dir, configPath], { encoding: "utf8", shell: false });
-  if (guarded.status !== 0) throw new Error(`guard-staged.mjs failed: ${said(guarded).split("\n")[0]}`);
-  const tree = must(dir, ["write-tree"]);
-  const signing = gpgsignIn(dir);
-  if (signing.error) {
-    throw new Error(`git cannot read commit.gpgsign in ${dir}, so whether the fix is to be signed is unknown, and nothing was committed: ${signing.error}`);
+export function fixCommit(dir, { configPath, parent, message, moves = [] }) {
+  const kept = must(dir, ["diff", "--cached", "--name-only", parent, "--", ".tagteam"]);
+  if (kept !== "") throw new Error(`there are staged changes under .tagteam/ (${kept.split("\n")[0]}), which a fix commit leaves out; unstage them first. Nothing was committed.`);
+  let commit = null;
+  try {
+    must(dir, ["add", "-A", "--", ".", ":(exclude).tagteam"]);
+    const guarded = spawnSync(process.execPath, [path.join(SCRIPTS, "guard-staged.mjs"), dir, configPath], { encoding: "utf8", shell: false });
+    if (guarded.status !== 0) throw new Error(`guard-staged.mjs failed: ${said(guarded).split("\n")[0]}`);
+    const tree = must(dir, ["write-tree"]);
+    const signing = gpgsignIn(dir);
+    if (signing.error) {
+      throw new Error(`git cannot read commit.gpgsign in ${dir}, so whether the fix is to be signed is unknown, and nothing was committed: ${signing.error}`);
+    }
+    const made = git(dir, ["commit-tree", ...(signing.on ? ["-S"] : []), tree, "-p", parent, "-m", message]);
+    if (made.status !== 0) {
+      throw new Error(`git could not make the fix commit${signing.on ? "; this repository's git configuration signs commits, so the signer is the likely cause" : ""}. `
+        + `Nothing was committed. git said: ${said(made)}`);
+    }
+    commit = made.stdout.trim();
+    for (const { ref, previous } of moves) advanceRef(dir, ref, commit, previous);
+    return commit;
+  } catch (error) {
+    git(dir, ["read-tree", parent]);
+    throw Object.assign(error, { commit });
   }
-  const made = git(dir, ["commit-tree", ...(signing.on ? ["-S"] : []), tree, "-p", parent, "-m", message]);
-  if (made.status !== 0) {
-    throw new Error(`git could not make the fix commit${signing.on ? "; this repository's git configuration signs commits, so the signer is the likely cause" : ""}. `
-      + `Nothing was committed. git said: ${said(made)}`);
-  }
-  return made.stdout.trim();
 }
 
 /**

@@ -785,23 +785,31 @@ function tagteamChange(site, before) {
   return `tagteam's own state under .tagteam/ changed while a fixer ran (${changes.slice(0, 4).join("; ")}), and a fix commit leaves .tagteam/ out`;
 }
 
-// Which of the fix commits the site's ref holds as a stop finds it. A fix commit
-// is on the person's branch from the moment it is made, and uncommitted mode
-// moves the branch back only at the end, so the private reference alone is not
-// where the fixes are.
-function heldAt(dir, fix) {
+// Where the fix commits are, from git as a stop finds it and not as the run
+// meant it: which of them the private reference reaches, and which the site's ref
+// holds. A fix commit is on the person's branch from the moment it is made, and
+// uncommitted mode moves the branch back only at the end, so the private
+// reference alone is not where the fixes are.
+function fixesAt(dir, fix) {
   const site = readJson(fixSitePath(dir));
   const made = fix.commits.map((entry) => entry.commit);
-  const held = made.filter((commit) => git(site.dir, ["merge-base", "--is-ancestor", commit, site.ref], { allowFailure: true }).status === 0);
-  const name = site.ref === "HEAD" ? `the detached HEAD in ${site.dir}` : branchOf(site.ref);
+  const within = (ref) => made.filter((commit) => git(site.dir, ["merge-base", "--is-ancestor", commit, ref], { allowFailure: true }).status === 0);
+  const kept = within(fix.reference);
+  const held = within(site.ref);
   const them = made.length === 1 ? "it" : "them";
-  if (held.length === 0) return `${name} does not hold ${them}.`;
-  return `${name} now holds ${held.length === made.length ? them : `only ${held.map(short).join(", ")}`}, above ${short(site.start)}`
-    + `${fix.mode === "uncommitted" ? ", and was not moved back to leave the fixes uncommitted" : ""}.`;
+  const name = site.ref === "HEAD" ? `the detached HEAD in ${site.dir}` : branchOf(site.ref);
+  const keptSaid = kept.length === made.length ? `${made.length === 1 ? "is" : "are"} kept under ${fix.reference}`
+    : kept.length === 0 ? `${made.length === 1 ? "is" : "are"} not under ${fix.reference}`
+      : `only ${kept.map(short).join(", ")} ${kept.length === 1 ? "is" : "are"} under ${fix.reference}`;
+  const heldSaid = held.length === 0 ? `${name} does not hold ${them}.`
+    : `${name} now holds ${held.length === made.length ? them : `only ${held.map(short).join(", ")}`}, above ${short(site.start)}`
+      + `${fix.mode === "uncommitted" ? ", and was not moved back to leave the fixes uncommitted" : ""}.`;
+  return `${plural(made.length, "fix commit")} ${made.length === 1 ? "was" : "were"} made, ${made.map(short).join(", ")}, and ${keptSaid}. ${heldSaid}`;
 }
 
-// A stop in the middle of a fix: nothing is repaired or moved, the record says
-// how far it got, and the person is told which fix commits exist and where.
+// A stop in the middle of a fix, the one way a fix ends short: nothing is
+// repaired or moved, the record says how far it got, and the person is told which
+// fix commits exist and where.
 function stopFix(run, dir, problem) {
   const fix = run.fix;
   fix.phase = "stopped";
@@ -816,9 +824,19 @@ function stopFix(run, dir, problem) {
         : { state: "not-attempted", note: "the fix stopped before this finding's work was committed" };
     }
   });
-  const made = fix.commits.map((entry) => short(entry.commit));
-  throw new Stop(`${problem}. The review repaired nothing and left the checkout as this stop found it. `
-    + `${made.length === 0 ? "No fix commit was made." : `${plural(made.length, "fix commit")} ${made.length === 1 ? "was" : "were"} made, ${made.join(", ")}, and ${made.length === 1 ? "is" : "are"} kept under ${fix.reference}. ${heldAt(dir, fix)}`}`);
+  throw new Stop(`${problem}. The review repaired nothing and left the checkout as this stop found it. ${fix.commits.length === 0 ? "No fix commit was made." : fixesAt(dir, fix)}`);
+}
+
+// Everything from a fix's first write on runs inside this. Whatever refuses it —
+// a check, a job, git, a file that is gone — ends the fix the one way, through
+// `stopFix`. A wait, and a step run out of order, are not stops.
+async function guarded(run, dir, body) {
+  try {
+    return await body();
+  } catch (error) {
+    if ((error?.exitCode ?? 1) !== 1) throw error;
+    return stopFix(run, dir, error?.message ?? String(error));
+  }
 }
 
 // Offer step: after the report, in the branch form, when something in it is code.
@@ -902,6 +920,25 @@ async function choose(options) {
   await beginFixes(options, { site, mode: options.mode, numbers: chosen.findings.map((finding) => finding.number) });
 }
 
+// Which job re-checks a finding of `reader`.
+const recheckJobOf = (resolved, reader) => (reader === "codex" ? resolved.jobs["recheck-codex"]
+  : reader === "adversary" ? resolved.jobs["recheck-adversary"] : ownLensJob(resolved, reader) ?? resolved.jobs["recheck-lens"]);
+const isLens = (reader) => reader !== "codex" && reader !== "adversary";
+
+// What would refuse a step of this fix once it is under way: a job whose effort
+// is missing or misspelled, or a lens whose brief is gone. Asked before anything
+// is written, so that the person who corrects it answers again and loses nothing.
+function fixRefusal(run, config, findings) {
+  const resolved = jobsOf(config);
+  const readers = [...new Set(findings.flatMap(raisedBy))];
+  try { resolveLensBriefs(readers.filter(isLens), { repo: run.repo }); } catch (error) { return error.message; }
+  for (const job of [resolved.jobs.fix, ...readers.map((reader) => recheckJobOf(resolved, reader))]) {
+    const refused = effortRefusal({ effort: job.effort, description: reviewLabel(run) }, job.name);
+    if (refused) return refused;
+  }
+  return null;
+}
+
 // The fix-and-recheck step, given where it works. The caller has chosen the
 // findings, by their numbers in the report, and the site; the step ends at
 // `settled`, with the private reference and the record holding what was done, and
@@ -911,8 +948,11 @@ export async function beginFixes(options, { site, mode, numbers }) {
   const { run, dir, config } = loadRun(options);
   const findings = readRecord(dir).findings.filter((finding) => numbers.includes(finding.number));
   // Before anything is written, so that a person who puts it right can answer again.
-  const problem = siteProblem(site, site.start, { clean: true });
-  if (problem) throw new Stop(`${problem}. Nothing was changed and no fix was begun. Put that right, then run ${nextCommand("offer", dir)} to answer again.`);
+  const problem = siteProblem(site, site.start, { clean: true }) ?? fixRefusal(run, config, findings);
+  if (problem) {
+    throw new Stop(`${problem.replace(/\.$/, "")}. Nothing was changed and no fix was begun. Put that right, then ask to fix again.`
+      + `${run.target.kind === "branch" ? `\nTo ask again, run: ${nextCommand("offer", dir)}` : ""}`);
+  }
   writeJson(fixSitePath(dir), site);
   run.fix = {
     phase: "fixing", mode, selected: findings.map((finding) => finding.id), index: 0, set: null, tip: site.start, commits: [],
@@ -923,7 +963,7 @@ export async function beginFixes(options, { site, mode, numbers }) {
     record.fix = { mode, site, reference: run.fix.reference, selected: findings.map((finding) => finding.number), ended: null };
     for (const finding of findings) record.findings.find((entry) => entry.id === finding.id).result = { state: "chosen" };
   });
-  await sendFixer(run, dir, config, [DONT_EDIT]);
+  await guarded(run, dir, () => sendFixer(run, dir, config, [DONT_EDIT]));
 }
 
 const fixContext = (run, config, site) => ({ repo: run.repo, config, worktree: site.dir, codexRoot: path.join(run.repo, ".tagteam") });
@@ -932,7 +972,7 @@ async function sendFixer(run, dir, config, say) {
   const fix = run.fix;
   const site = readJson(fixSitePath(dir));
   const problem = siteProblem(site, fix.tip, { clean: true });
-  if (problem) stopFix(run, dir, problem);
+  if (problem) throw new Stop(problem);
   const finding = readRecord(dir).findings.find((entry) => entry.id === fix.selected[fix.index]);
   const place = path.join(dir, "fix", String(finding.number));
   fs.mkdirSync(place, { recursive: true, mode: 0o700 });
@@ -968,47 +1008,56 @@ function fixerAnswer(file, id) {
 
 const commitMessage = (run, finding) => `Fix: ${finding.title.replace(/\s+/g, " ").trim().slice(0, 72)}\n\nTagteam-Review-Fix: ${run.id}`;
 
+// The commit that holds what the fixer changed, on the site's ref and under the
+// private reference, listed in the run as soon as it exists.
+function commitFinding(run, site, finding) {
+  const fix = run.fix;
+  const moves = [{ ref: fix.reference, previous: fix.commits.at(-1)?.commit ?? NULL_OID }, { ref: site.ref, previous: fix.tip }];
+  let commit;
+  try {
+    commit = fixCommit(site.dir, { configPath: path.join(run.repo, ".tagteam", "config.json"), parent: fix.tip, message: commitMessage(run, finding), moves });
+  } catch (error) {
+    if (!error.commit) throw new Stop(`finding ${finding.number}'s fix could not be committed: ${error.message}`);
+    fix.commits.push({ id: finding.id, commit: error.commit });
+    throw new Stop(`finding ${finding.number}'s fix was committed as ${short(error.commit)}, but a reference could not be moved to it: ${error.message}`);
+  }
+  fix.commits.push({ id: finding.id, commit });
+  return commit;
+}
+
 // The commit that is the fixer's change, or the finding's reason for having none.
 async function fixed(options) {
   const { run, dir, config } = loadRun(options);
   const fix = run.fix;
   if (!fix || fix.phase !== "fixing") throw new Stop("No fixer is out for this review; run the step its last output named.", 2);
-  requireSetIn(dir, fix.set);
-  await closeSet({ dir: path.join(dir, "sets", fix.set), id: fix.set });
-  const site = readJson(fixSitePath(dir));
-  const finding = readRecord(dir).findings.find((entry) => entry.id === fix.selected[fix.index]);
-  const problem = siteProblem(site, fix.tip, { clean: false }) ?? tagteamChange(site, fix.tagteam);
-  if (problem) stopFix(run, dir, problem);
-  const answer = fixerAnswer(path.join(dir, "fix", String(finding.number), "report.json"), finding.id);
-  const declined = answer !== null && DECLINED.has(answer.outcome);
-  const said = answer ? { outcome: answer.outcome, note: answer.note } : { outcome: null, note: "no report" };
-  const say = [];
-  let result;
-  if (dirtOf(site.dir) !== "") {
-    let commit;
-    try {
-      commit = fixCommit(site.dir, { configPath: path.join(run.repo, ".tagteam", "config.json"), parent: fix.tip, message: commitMessage(run, finding) });
-      advanceRef(site.dir, fix.reference, commit, fix.commits.at(-1)?.commit ?? NULL_OID);
-      fix.commits.push({ id: finding.id, commit });
-      advanceRef(site.dir, site.ref, commit, fix.tip);
-    } catch (error) {
-      // fixCommit staged what the fixer changed; the pre-fix check proved the index clean, so the stop leaves it as it found it.
-      git(site.dir, ["read-tree", "HEAD"], { allowFailure: true });
-      stopFix(run, dir, `finding ${finding.number}'s fix could not be committed: ${error.message}`);
+  await guarded(run, dir, async () => {
+    requireSetIn(dir, fix.set);
+    await closeSet({ dir: path.join(dir, "sets", fix.set), id: fix.set });
+    const site = readJson(fixSitePath(dir));
+    const finding = readRecord(dir).findings.find((entry) => entry.id === fix.selected[fix.index]);
+    const problem = siteProblem(site, fix.tip, { clean: false }) ?? tagteamChange(site, fix.tagteam);
+    if (problem) throw new Stop(problem);
+    const answer = fixerAnswer(path.join(dir, "fix", String(finding.number), "report.json"), finding.id);
+    const declined = answer !== null && DECLINED.has(answer.outcome);
+    const said = answer ? { outcome: answer.outcome, note: answer.note } : { outcome: null, note: "no report" };
+    const say = [];
+    let result;
+    if (dirtOf(site.dir) !== "") {
+      const commit = commitFinding(run, site, finding);
+      fix.tip = commit;
+      result = { state: finding.trustClaim && declined ? "unresolved" : "committed", commit, ...said };
+      say.push(`Finding ${finding.number}: committed as ${short(commit)}.`);
+    } else {
+      result = { state: finding.trustClaim ? "unresolved" : "not-attempted", ...said };
+      say.push(`Finding ${finding.number}: the fixer changed nothing.`);
     }
-    fix.tip = commit;
-    result = { state: finding.trustClaim && declined ? "unresolved" : "committed", commit, ...said };
-    say.push(`Finding ${finding.number}: committed as ${short(commit)}.`);
-  } else {
-    result = { state: finding.trustClaim ? "unresolved" : "not-attempted", ...said };
-    say.push(`Finding ${finding.number}: the fixer changed nothing.`);
-  }
-  updateRecord(dir, (record) => { record.findings.find((entry) => entry.id === finding.id).result = result; });
-  fix.index += 1;
-  saveRun(dir, run);
-  if (fix.index < fix.selected.length) return sendFixer(run, dir, config, say);
-  if (fix.commits.length > 0) return sendRechecks(run, dir, config, say);
-  settleFixes(run, dir, say);
+    updateRecord(dir, (record) => { record.findings.find((entry) => entry.id === finding.id).result = result; });
+    fix.index += 1;
+    saveRun(dir, run);
+    if (fix.index < fix.selected.length) return sendFixer(run, dir, config, say);
+    if (fix.commits.length > 0) return sendRechecks(run, dir, config, say);
+    return settleFixes(run, dir, say);
+  });
 }
 
 // One recheck set over the readers of the committed findings, once.
@@ -1018,18 +1067,16 @@ async function sendRechecks(run, dir, config, say) {
   const record = readRecord(dir);
   const last = fix.tip;
   const round = recheckDir(dir);
-  try {
-    node("snapshot-candidate.mjs", ["--primary", site.dir, "--worktree", site.dir, "--base", site.start, "--candidate", last, "--out-dir", round, "--config", path.join(run.repo, ".tagteam", "config.json")]);
-  } catch (error) { stopFix(run, dir, error.message); }
+  node("snapshot-candidate.mjs", ["--primary", site.dir, "--worktree", site.dir, "--base", site.start, "--candidate", last, "--out-dir", round, "--config", path.join(run.repo, ".tagteam", "config.json")]);
   const byReader = new Map();
   for (const finding of record.findings.filter((entry) => entry.result?.commit)) {
     for (const reader of raisedBy(finding)) byReader.set(reader, [...(byReader.get(reader) ?? []), finding]);
   }
   const resolved = jobsOf(config);
-  const lensReaders = [...byReader.keys()].filter((reader) => reader !== "codex" && reader !== "adversary");
-  let briefs;
-  try { briefs = resolveLensBriefs(lensReaders, { repo: run.repo }); } catch (error) { throw new Stop(error.message); }
+  const briefs = resolveLensBriefs([...byReader.keys()].filter(isLens), { repo: run.repo });
   const ctx = fixContext(run, config, site);
+  // A lens reader has no shell and inherits the session's checkout; the adversary's prompt already names the post-fix worktree.
+  const treeLines = site.dir === run.repo ? [] : [`The post-fix worktree (read the surrounding source there, never in the session's checkout, and never edit it): ${site.dir}`];
   // Codex's template takes a list of unfinished items, which a review has none of.
   const items = writeRoundFile(path.join(round, "unfinished.json"), `${JSON.stringify({ candidate: last, candidates: [], items: [] }, null, 2)}\n`);
   const target = { label: reviewLabel(run), dir: round };
@@ -1039,16 +1086,10 @@ async function sendRechecks(run, dir, config, say) {
       findings: found.map(({ id, severity, scope, file, line, title, detail, evidence }) => ({ id, severity, scope, file, line, title, detail, ...(evidence ? { evidence } : {}) }))
     }, null, 2)}\n`);
     const output = path.join(round, "recheck", `${reader}.json`);
-    if (reader === "codex") {
-      const job = resolved.jobs["recheck-codex"];
-      return { reader, name: "Codex", job, output, dispatch: codexRecheckDispatch(ctx, { ...target, items }, last, input, job) };
-    }
-    if (reader === "adversary") {
-      const job = resolved.jobs["recheck-adversary"];
-      return { reader, name: "the adversary", job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], null, job) };
-    }
-    const job = ownLensJob(resolved, reader) ?? resolved.jobs["recheck-lens"];
-    return { reader, name: `the ${reader} reviewer`, job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], briefs[reader], job) };
+    const job = recheckJobOf(resolved, reader);
+    if (reader === "codex") return { reader, name: "Codex", job, output, dispatch: codexRecheckDispatch(ctx, { ...target, items }, last, input, job) };
+    if (reader === "adversary") return { reader, name: "the adversary", job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], null, job) };
+    return { reader, name: `the ${reader} reviewer`, job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], briefs[reader], job, treeLines) };
   });
   const sent = await sendSet(run, dir, "recheck", calls, { step: "rechecked", closing: "Reading their verdicts now." });
   fix.phase = "rechecking";
@@ -1098,19 +1139,21 @@ async function rechecked(options) {
   const { run, dir } = loadRun(options);
   const fix = run.fix;
   if (!fix || fix.phase !== "rechecking") throw new Stop("No re-check is out for this review; run the step its last output named.", 2);
-  requireSetIn(dir, fix.set);
-  await closeSet({ dir: path.join(dir, "sets", fix.set), id: fix.set });
-  const verdicts = new Map();
-  for (const reader of new Set(readRecord(dir).findings.filter((entry) => entry.result?.commit).flatMap(raisedBy))) {
-    verdicts.set(reader, verdictsOf(path.join(recheckDir(dir), "recheck", `${reader}.json`), reader, fix.tip));
-  }
-  updateRecord(dir, (record) => {
-    for (const finding of record.findings.filter((entry) => entry.result?.commit)) {
-      const { state, ...decided } = judged(finding, verdicts);
-      finding.result = { ...finding.result, ...decided, state: finding.result.state === "unresolved" ? "unresolved" : state };
+  await guarded(run, dir, async () => {
+    requireSetIn(dir, fix.set);
+    await closeSet({ dir: path.join(dir, "sets", fix.set), id: fix.set });
+    const verdicts = new Map();
+    for (const reader of new Set(readRecord(dir).findings.filter((entry) => entry.result?.commit).flatMap(raisedBy))) {
+      verdicts.set(reader, verdictsOf(path.join(recheckDir(dir), "recheck", `${reader}.json`), reader, fix.tip));
     }
+    updateRecord(dir, (record) => {
+      for (const finding of record.findings.filter((entry) => entry.result?.commit)) {
+        const { state, ...decided } = judged(finding, verdicts);
+        finding.result = { ...finding.result, ...decided, state: finding.result.state === "unresolved" ? "unresolved" : state };
+      }
+    });
+    settleFixes(run, dir, []);
   });
-  settleFixes(run, dir, []);
 }
 
 // The end check: the branch holds exactly the reviewed commit and the fix
@@ -1118,7 +1161,7 @@ async function rechecked(options) {
 function settleFixes(run, dir, say) {
   const fix = run.fix;
   const problem = siteProblem(readJson(fixSitePath(dir)), fix.tip, { clean: true });
-  if (problem) stopFix(run, dir, problem);
+  if (problem) throw new Stop(problem);
   fix.phase = "settled";
   saveRun(dir, run);
   emit({ say, next: nextCommand("land", dir) });
@@ -1155,23 +1198,25 @@ async function land(options) {
   if (!fix || fix.phase !== "settled") throw new Stop("The fixes are not ready to land; run the step the last output named.", 2);
   const site = readJson(fixSitePath(dir));
   const uncommitted = fix.mode === "uncommitted" && fix.commits.length > 0;
-  if (uncommitted) {
-    const problem = siteProblem(site, fix.tip, { clean: true });
-    if (problem) stopFix(run, dir, problem);
-    try {
-      advanceRef(site.dir, site.ref, site.start, fix.tip);
-      git(site.dir, ["read-tree", site.start]);
-    } catch (error) { stopFix(run, dir, `the branch could not be moved back: ${error.message}`); }
-  }
-  fix.phase = "done";
-  saveRun(dir, run);
-  const record = updateRecord(dir, (entry) => { entry.fix.ended = { state: "landed", reason: null }; });
+  const record = await guarded(run, dir, () => {
+    if (uncommitted) {
+      const problem = siteProblem(site, fix.tip, { clean: true });
+      if (problem) throw new Stop(problem);
+      try { advanceRef(site.dir, site.ref, site.start, fix.tip); } catch (error) { throw new Stop(`the branch could not be moved back: ${error.message}`); }
+      try { git(site.dir, ["read-tree", site.start]); } catch (error) {
+        throw new Stop(`${branchOf(site.ref)} is back at ${short(site.start)}, but its index could not be reset, so the fixes show as staged (${error.message}); git read-tree ${site.start} finishes it`);
+      }
+    }
+    fix.phase = "done";
+    saveRun(dir, run);
+    return updateRecord(dir, (entry) => { entry.fix.ended = { state: "landed", reason: null }; });
+  });
   const branch = branchOf(site.ref);
   const commits = fix.commits.map((entry) => short(entry.commit)).join(", ");
   const where = fix.commits.length === 0 ? "No fix commit was made, so nothing in the checkout changed."
     : uncommitted
       ? `The fixes are uncommitted changes in your working tree, unstaged, and ${branch} is back at ${short(site.start)}; files the fixers added are untracked. `
-        + `Every fix commit (${commits}) is kept under ${fix.reference}: to have them as commits instead, discard these changes and run git merge --ff-only ${fix.reference}.`
+        + `Every fix commit (${commits}) is kept under ${fix.reference}: to have them as commits instead, run git reset --hard ${fix.reference}, which replaces these changes with the commits that hold them.`
       : `The fixes are ${plural(fix.commits.length, "commit")} on ${branch} above ${short(site.start)}: ${commits}. They are also kept under ${fix.reference}.`;
   emit({
     say: [...fix.selected.map((id) => outcomeLine(record.findings.find((finding) => finding.id === id))), "", where, `Record: ${recordPath(dir)}`]

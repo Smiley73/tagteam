@@ -97,8 +97,11 @@ an `ask` or no `next`.
   that follow in `next`. Relay each `say` line as given, run each `next`, and
   keep the person's checkout alone: do not edit, commit, reset, stash or switch
   branches. A step that stops names what it found and where the fixes are:
-  relay it and do nothing about it. The last step prints the outcome, one line
-  per finding and where the fixes are: print it exactly as given and stop.
+  relay it and do nothing about it. A stop that says no fix was begun leaves
+  the review as it was, and prints the `offer` command on its last line: run
+  that, and nothing else, when the person has put it right and asks to fix again.
+  The last step prints the outcome, one line per finding and where the fixes
+  are: print it exactly as given and stop.
 
 The driver decides the rounds, the lenses' settings, what is re-sent and what is
 a clean result. A reader that never reported is named in the report's first line,

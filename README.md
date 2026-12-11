@@ -170,8 +170,8 @@ repairs nothing and does not resume.
 
 Every fix commit, in both modes, is also kept under `refs/tagteam/reviews/<review name>`, which
 is not a branch or a tag and which the outcome names. To have the fixes back as commits after
-choosing Uncommitted, discard the edits and run
-`git merge --ff-only refs/tagteam/reviews/<review name>`.
+choosing Uncommitted, run `git reset --hard refs/tagteam/reviews/<review name>`: it replaces the
+edits, including the files a fixer added, with the commits that hold them.
 
 ### Updating
 
