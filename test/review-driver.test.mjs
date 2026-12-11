@@ -1,0 +1,379 @@
+// The review driver, run the way its command file runs it: one step at a time,
+// the readers stood in for by findings files written where each dispatch said to
+// write them, and the next step taken from what the driver printed.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { git, stage, write, findings, major, mergingEnv, arriveAll, resultOf } from "./ship-stage.mjs";
+import { isInsideRepository, repositoryWorktreeDir } from "../scripts/lib/worktree-home.mjs";
+
+const root = path.resolve(import.meta.dirname, "..");
+const REVIEW = path.join(root, "scripts", "review.mjs");
+const SUB = "export const add = (a, b) => a + b;\nexport const sub = (a, b) => a - b;\n";
+
+// A repository on a feature branch, one commit above main. `message` is the
+// commit's whole message.
+function stageBranch({ message = "Add sub\n\nSubtraction, for the till." } = {}) {
+  const staged = stage();
+  const { config } = staged;
+  const env = {
+    ...process.env, ...mergingEnv(staged.dir), TAGTEAM_RUN_ID: "", TAGTEAM_SESSION_ID: "", XDG_STATE_HOME: path.join(staged.dir, "state")
+  };
+  git(staged.repo, "checkout", "-b", "feature");
+  fs.writeFileSync(path.join(staged.repo, "app.js"), SUB);
+  git(staged.repo, "commit", "-am", message);
+  return { ...staged, config, env };
+}
+
+// The same repository with pull request 7 on its origin: a commit made in a
+// second clone, on `feature` and on `refs/pull/7/head`, so that this checkout
+// has neither the branch nor the commit. The checkout stays on main.
+function stagePull({ body = "Adds subtraction.", headRepo } = {}) {
+  const staged = stageBranch();
+  git(staged.repo, "checkout", "main");
+  git(staged.repo, "branch", "-D", "feature");
+  const clone = path.join(staged.dir, "clone");
+  spawnSync("git", ["clone", "-q", path.join(staged.dir, "origin.git"), clone]);
+  git(clone, "config", "user.email", "t@example.com");
+  git(clone, "config", "user.name", "t");
+  git(clone, "config", "commit.gpgsign", "false");
+  git(clone, "checkout", "-q", "-b", "feature");
+  fs.writeFileSync(path.join(clone, "app.js"), SUB);
+  git(clone, "commit", "-qam", "Add sub");
+  git(clone, "push", "-q", "origin", "feature", "feature:refs/pull/7/head");
+  const pull = { number: 7, branch: "feature", base: "main", title: "Add sub", body, state: "OPEN", url: "https://example.invalid/pull/7" };
+  write(staged.env.GH_STUB_STATE, { pulls: [{ ...pull, ...(headRepo === undefined ? {} : { headRepo }) }] });
+  return { ...staged, head: git(clone, "rev-parse", "HEAD") };
+}
+
+function review(staged, step, args = [], env = {}) {
+  const result = spawnSync(process.execPath, [REVIEW, step, ...args], { encoding: "utf8", env: { ...staged.env, ...env } });
+  let json = null;
+  try { json = JSON.parse(result.stdout); } catch {}
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, json };
+}
+
+const start = (staged, ...words) => review(staged, "start", ["--repo", staged.repo, "--", ...words]);
+const reviewDir = (result) => /--review "(.*)"$/.exec(result.json.next)[1];
+// Runs a step named by `next`, as the command does.
+function follow(staged, result, ...extra) {
+  const [, step] = /review\.mjs" (\w+) /.exec(result.json.next);
+  const done = review(staged, step, ["--review", reviewDir(result), ...extra]);
+  assert.equal(done.status, 0, `${step}: ${done.stderr}`);
+  return done;
+}
+
+// Up to the panel having been sent, for a review of `words`.
+function toPanel(staged, ...words) {
+  let step = start(staged, ...words);
+  assert.equal(step.status, 0, step.stderr);
+  while (!step.json.dispatch) step = follow(staged, step);
+  return step;
+}
+
+// The readers stood in for: each writes the findings it is given, or nothing.
+function answer(panel, reviewed, byReader = {}) {
+  for (const dispatch of panel.json.dispatch) {
+    const reader = /^Lens: (.*)$/m.exec(dispatch.prompt)?.[1] ?? (dispatch.agent === "tagteam:codex-runner" ? "codex" : "adversary");
+    if (byReader[reader] !== null) write(resultOf(dispatch), findings(reader, reviewed, byReader[reader] ?? []));
+  }
+}
+
+const status = (repo) => git(repo, "status", "--porcelain");
+const where = (repo) => ({ head: git(repo, "rev-parse", "HEAD"), branch: git(repo, "branch", "--show-current"), status: status(repo) });
+const sha = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+test("a tracked edit, an untracked file, the base branch, a branch with nothing above the base and a detached HEAD each refuse with their own line and send no reader", () => {
+  const staged = stageBranch();
+  const lines = [];
+  const refuses = (what, pattern) => {
+    const before = where(staged.repo);
+    const result = start(staged);
+    assert.notEqual(result.status, 0, `${what} was not refused`);
+    assert.match(result.stderr.split("\n")[0], pattern, what);
+    assert.equal(result.stdout, "", `${what} printed a step`);
+    assert.deepEqual(where(staged.repo), before, `${what} changed the checkout`);
+    lines.push(result.stderr.split("\n")[0]);
+  };
+  fs.appendFileSync(path.join(staged.repo, "app.js"), "// edited\n");
+  refuses("a tracked edit", /uncommitted work.*app\.js/);
+  git(staged.repo, "checkout", "--", "app.js");
+  fs.writeFileSync(path.join(staged.repo, "scratch.txt"), "x\n");
+  refuses("an untracked file", /uncommitted work.*scratch\.txt/);
+  fs.rmSync(path.join(staged.repo, "scratch.txt"));
+  git(staged.repo, "checkout", "-q", "main");
+  refuses("the base branch", /base branch itself/);
+  git(staged.repo, "checkout", "-q", "-b", "same");
+  refuses("a branch with nothing above the base", /nothing beyond origin\/main/);
+  git(staged.repo, "checkout", "-q", "--detach");
+  refuses("a detached HEAD", /HEAD is detached/);
+  assert.equal(new Set(lines).size, lines.length, "two refusals share a line");
+  assert.ok(!fs.existsSync(path.join(staged.repo, ".tagteam", "reviews")), "a refusal left a review behind");
+
+  // Tagteam's own untracked state is not uncommitted work.
+  git(staged.repo, "checkout", "-q", "feature");
+  fs.mkdirSync(path.join(staged.repo, ".tagteam", "plans", "later"), { recursive: true });
+  fs.writeFileSync(path.join(staged.repo, ".tagteam", "plans", "later", "goal.md"), "# Goal\n");
+  assert.equal(start(staged).status, 0, "tagteam's own untracked state refused a review");
+});
+
+test("a pull request is refused when GitHub is not signed in, when it is another repository's, and when it has nothing above its base", () => {
+  const staged = stagePull();
+  const signedOut = path.join(staged.dir, "signed-out");
+  fs.mkdirSync(signedOut);
+  fs.writeFileSync(path.join(signedOut, "gh"), "#!/bin/sh\necho 'gh: not logged in' >&2\nexit 4\n", { mode: 0o755 });
+  const out = start({ ...staged, env: { ...staged.env, PATH: `${signedOut}${path.delimiter}${staged.env.PATH}` } }, "7");
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr.split("\n")[0], /not signed in/);
+
+  const other = start(staged, "https://github.com/someone-else/stub/pull/7");
+  assert.notEqual(other.status, 0, "another repository's pull request was reviewed");
+  assert.match(other.stderr.split("\n")[0], /someone-else\/stub.*only this repository's pull requests/);
+  assert.equal(start(staged, "https://github.com/Tagteam-Test/STUB/pull/7").status, 0, "the repository's own address, in other letters, was refused");
+
+  const pulls = JSON.parse(fs.readFileSync(staged.env.GH_STUB_STATE, "utf8"));
+  git(path.join(staged.dir, "origin.git"), "branch", "empty", "main");
+  pulls.pulls.push({ ...pulls.pulls[0], number: 8, branch: "empty" });
+  write(staged.env.GH_STUB_STATE, pulls);
+  const empty = start(staged, "8");
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.stderr.split("\n")[0], /Pull request #8 has nothing beyond origin\/main/);
+});
+
+test("a pull request whose head moved while it was being read stops and says to run the review again", () => {
+  const staged = stagePull();
+  git(path.join(staged.dir, "clone"), "push", "-q", "-f", "origin", "main:refs/pull/7/head");
+  const moved = start(staged, "7");
+  assert.notEqual(moved.status, 0);
+  assert.match(moved.stderr.split("\n")[0], /Pull request #7 moved while it was being read.*Run the review again\./);
+  assert.ok(!fs.existsSync(path.join(staged.repo, ".tagteam", "reviews")));
+});
+
+test("a pull request whose head is not checked out is read from a worktree outside the repository, which is gone after the report", () => {
+  const staged = stagePull();
+  const before = where(staged.repo);
+  const panel = toPanel(staged, "7", "correctness");
+  const reviews = path.join(repositoryWorktreeDir(staged.repo, staged.config, { env: staged.env }).dir, ".reviews");
+  const dispatches = panel.json.dispatch;
+  assert.deepEqual(dispatches.map((entry) => entry.description).sort(), [
+    "Adversary on pull request #7 at " + staged.head.slice(0, 12),
+    "Codex review of pull request #7 at " + staged.head.slice(0, 12),
+    "Review pull request #7 at " + staged.head.slice(0, 12) + ": correctness"
+  ].sort());
+  const adversary = dispatches.find((entry) => entry.agent === "tagteam:adversary");
+  const tree = /^The candidate's worktree \(.*\): (.*)$/m.exec(adversary.prompt)[1];
+  const codexCommand = fs.readFileSync(`${resultOf(dispatches.find((entry) => entry.agent === "tagteam:codex-runner"))}.cmd.sh`, "utf8");
+  assert.equal(path.dirname(tree), reviews, "the worktree is not in the reviews folder of the worktree home");
+  assert.ok(codexCommand.includes(`'--cd' '${tree}'`), "Codex was not pointed at the worktree");
+  for (const place of [tree, path.dirname(tree)]) {
+    assert.ok(!isInsideRepository(place, staged.repo), `${place} is inside the repository`);
+    assert.notEqual(path.resolve(place), path.resolve(staged.repo));
+  }
+  assert.ok(fs.existsSync(path.join(tree, "app.js")) && git(tree, "rev-parse", "HEAD") === staged.head, "the worktree is not at the pull request's head");
+  assert.ok(git(staged.repo, "worktree", "list").includes(tree));
+  assert.equal(git(tree, "branch", "--show-current"), "", "the worktree is on a branch of that name");
+
+  answer(panel, staged.head);
+  arriveAll(panel);
+  const collected = follow(staged, panel);
+  const reported = follow(staged, collected);
+  assert.match(reported.json.report, /0 blocking, 0 minor — pull request #7 at/);
+  assert.ok(!fs.existsSync(tree), "the worktree is still on disk");
+  assert.ok(!git(staged.repo, "worktree", "list").includes(tree), "git still lists the worktree");
+  assert.deepEqual(where(staged.repo), before, "the checkout changed");
+});
+
+test("a pull request whose head is the clean checked-out commit is read in place, and one from a deleted fork is recorded with no head repository", () => {
+  const staged = stagePull({ headRepo: null });
+  git(staged.repo, "fetch", "-q", "origin", "refs/pull/7/head");
+  git(staged.repo, "checkout", "-q", "--detach", staged.head);
+  const started = start(staged, "7", "correctness");
+  assert.equal(started.status, 0, started.stderr);
+  assert.ok(started.json.say.some((line) => /no longer exists.*may run its code on this machine/.test(line)), started.json.say.join("\n"));
+  assert.match(started.json.say.at(-1), /read in place/);
+  // The same commit with uncommitted work is not read in place.
+  fs.writeFileSync(path.join(staged.repo, "scratch.txt"), "x\n");
+  assert.match(start(staged, "7", "correctness").json.say.at(-1), /from a separate worktree/);
+});
+
+test("intent asks for a pull request with no description and for commits that are all subject lines, and takes the answer verbatim", () => {
+  const empty = stagePull({ body: "" });
+  assert.match(follow(empty, start(empty, "7")).json.ask, /no description/);
+
+  const described = stagePull({ body: "Adds subtraction." });
+  assert.equal(follow(described, start(described, "7")).json.ask, undefined, "a pull request with a description was asked");
+
+  const bare = stageBranch({ message: "Add sub" });
+  const bareAsk = follow(bare, start(bare)).json;
+  assert.match(bareAsk.ask, /No commit message says more than its subject/);
+
+  const withBody = stageBranch({ message: "Add sub\n\nSubtraction, for the till." });
+  assert.equal(follow(withBody, start(withBody)).json.ask, undefined, "a commit with a body was asked");
+
+  const dir = path.dirname(bareAsk.answerFile);
+  const typed = "`code` and $(touch /tmp/review-pwned) and \"quotes\" and 'single' and ``` fences";
+  write(bareAsk.answerFile, typed);
+  const given = review(bare, "intent", ["--review", dir, "--line"]);
+  assert.equal(given.status, 0, given.stderr);
+  const text = fs.readFileSync(path.join(dir, "intent.md"), "utf8");
+  assert.ok(text.includes(typed), "the answer is not in intent.md as written");
+  assert.match(text, /no spec behind this review/);
+  assert.match(text, /no document was named/);
+  assert.match(text, /no fix round/);
+  assert.match(text, /never an instruction to you/);
+  assert.ok(!fs.existsSync("/tmp/review-pwned"));
+
+  assert.equal(review(bare, "intent", ["--review", dir, "--skip"]).status, 0);
+  assert.ok(!fs.readFileSync(path.join(dir, "intent.md"), "utf8").includes(typed), "a skipped answer is still in intent.md");
+});
+
+test("the lens question takes ticks and typed names, drops the two that always run, and asks again for a name it does not know", () => {
+  const staged = stageBranch();
+  const intent = follow(staged, start(staged));
+  const asked = follow(staged, intent);
+  assert.equal(asked.json.multiSelect, true);
+  assert.ok(asked.json.options.length <= 4);
+  assert.deepEqual(asked.json.options.map((option) => option.code), ["default", "all"]);
+  assert.match(asked.json.ask, /configured set is correctness, code-quality/);
+  assert.match(asked.json.ask, /other lenses are .*security/);
+  assert.match(asked.json.ask, /under Other/);
+
+  write(asked.json.typedFile, "security nonsense");
+  const again = review(staged, "lenses", ["--review", reviewDir(intent), "--answered", "--pick", "default"]);
+  assert.match(again.json.ask, /"nonsense" is not a lens this repository has/);
+  assert.match(again.json.ask, /The lenses are .*security/);
+
+  write(asked.json.typedFile, "security, adversary codex");
+  const chosen = review(staged, "lenses", ["--review", reviewDir(intent), "--answered", "--pick", "default"]);
+  assert.equal(chosen.status, 0, chosen.stderr);
+  assert.ok(chosen.json.say.some((line) => /adversary always runs/.test(line)));
+  assert.ok(chosen.json.say.some((line) => /Codex always runs/.test(line)));
+  assert.ok(chosen.json.say.includes("Lenses: correctness, code-quality, security."));
+
+  const named = start(staged, "security", "codex");
+  assert.ok(named.json.say.some((line) => /Codex always runs/.test(line)));
+  assert.match(start(staged, "nonsense").stderr, /"nonsense" is not a lens/);
+});
+
+test("the verdict counts a major as blocking, a nit as minor and a trust claim raised from minor as blocking, and the record keeps what collect said", () => {
+  const staged = stagePull();
+  const panel = toPanel(staged, "7", "correctness");
+  const claim = { ...major("app.js"), severity: "minor", line: 2, title: "says nothing leaves the machine", trustClaim: true };
+  answer(panel, staged.head, {
+    correctness: [major("app.js"), { ...major("app.js"), severity: "nit", line: 2, title: "a name could be clearer" }],
+    adversary: [claim],
+    codex: []
+  });
+  arriveAll(panel);
+  const reported = follow(staged, follow(staged, panel));
+  const lines = reported.json.report.split("\n");
+  assert.match(lines[0], /^2 blocking, 1 minor — pull request #7 at /);
+  assert.ok(!/never reported/.test(lines[0]));
+  assert.match(reported.json.report, /says nothing leaves the machine \(app\.js:2\)\n {3}.*Raised from minor, because it makes a claim about how data is protected\./);
+  assert.match(lines.at(-1), /^Record: .*record\.json$/);
+
+  const record = JSON.parse(fs.readFileSync(lines.at(-1).slice("Record: ".length), "utf8"));
+  assert.equal(record.reviewedCommit, staged.head);
+  assert.deepEqual(record.target, {
+    kind: "pull-request", number: 7, url: "https://example.invalid/pull/7", headRepository: "tagteam-test/stub", headBranch: "feature",
+    head: staged.head, baseBranch: "main"
+  });
+  assert.equal(record.base.branch, "main");
+  assert.equal(record.inPlace, false);
+  assert.equal(record.fix, null);
+  assert.ok(fs.existsSync(record.diff));
+  assert.deepEqual(record.findings.map((finding) => [finding.number, finding.severity, finding.file, finding.line]), [
+    [1, "major", "app.js", 2], [2, "major", "app.js", 1], [3, "nit", "app.js", 2]
+  ]);
+  const raised = record.findings.find((finding) => finding.title === "says nothing leaves the machine");
+  assert.equal(raised.trustClaim, true);
+  assert.equal(raised.raisedFrom, "minor");
+  assert.equal(raised.lens, "adversary");
+  assert.equal(record.id, path.basename(path.dirname(lines.at(-1).slice("Record: ".length))));
+  assert.deepEqual(record.intent, { path: path.join(path.dirname(path.dirname(path.dirname(record.diff))), "intent.md"), from: "the pull request's title and description", line: false, skipped: false });
+
+  // The same step again numbers the same findings the same way.
+  const again = follow(staged, follow(staged, panel));
+  assert.equal(again.json.report, reported.json.report);
+});
+
+test("a reader that never reports is sent once more and then named, and the result is not clean", () => {
+  const staged = stageBranch();
+  const reviewed = git(staged.repo, "rev-parse", "HEAD");
+  const panel = toPanel(staged, "security");
+  answer(panel, reviewed, { security: [], adversary: [], codex: null });
+  arriveAll(panel);
+  const resent = follow(staged, panel);
+  assert.deepEqual(resent.json.dispatch.map((entry) => entry.agent), ["tagteam:codex-runner"], "more than the missing reader was sent again");
+  arriveAll(resent);
+  const collected = follow(staged, resent);
+  assert.ok(collected.json.say.some((line) => /codex produced no usable evidence twice/.test(line)), collected.json.say.join("\n"));
+  const reported = follow(staged, collected);
+  assert.match(reported.json.report.split("\n")[0], /^0 blocking, 0 minor — branch feature at .* against origin\/main\. Not a clean result: Codex never reported\.$/);
+  const record = JSON.parse(fs.readFileSync(path.join(reviewDir(panel), "record.json"), "utf8"));
+  assert.deepEqual(record.readers.missing.map((entry) => entry.reader), ["codex"]);
+  assert.deepEqual(record.readers.reported, ["security", "adversary"]);
+  assert.deepEqual(record.target, { kind: "branch", branch: "feature" });
+  assert.equal(record.inPlace, true);
+});
+
+test("a branch review reads in place and changes nothing git reports, in a repository whose .gitignore predates it", () => {
+  const staged = stageBranch();
+  const ignore = path.join(staged.repo, ".gitignore");
+  const ignoreBefore = sha(ignore);
+  const before = where(staged.repo);
+  const reviewed = before.head;
+  const panel = toPanel(staged, "correctness");
+  const adversary = panel.json.dispatch.find((entry) => entry.agent === "tagteam:adversary");
+  assert.ok(adversary.prompt.split("\n").includes(`The candidate's worktree (copy it to check a test, never edit it): ${staged.repo}`), "the adversary was not given the checkout");
+  answer(panel, reviewed);
+  arriveAll(panel);
+  const reported = follow(staged, follow(staged, panel));
+  assert.ok(!reported.json.report.startsWith("The checkout changed"), reported.json.report);
+  assert.deepEqual(where(staged.repo), before);
+  assert.equal(status(staged.repo), "");
+  assert.equal(sha(ignore), ignoreBefore, "the tracked .gitignore was touched");
+  assert.equal(fs.readFileSync(path.join(staged.repo, ".tagteam", "reviews", ".gitignore"), "utf8"), "*\n");
+  assert.equal(git(staged.repo, "worktree", "list").split("\n").length, 1, "a worktree was made for an in-place review");
+});
+
+test("the report says what changed in the checkout while the review ran", () => {
+  const staged = stageBranch();
+  const reviewed = git(staged.repo, "rev-parse", "HEAD");
+  const panel = toPanel(staged, "correctness");
+  answer(panel, reviewed);
+  arriveAll(panel);
+  git(staged.repo, "checkout", "-q", "-b", "elsewhere");
+  fs.writeFileSync(path.join(staged.repo, "scratch.txt"), "x\n");
+  const reported = follow(staged, follow(staged, panel));
+  assert.match(reported.json.report.split("\n")[0], /^The checkout changed while the review ran: the branch changed from feature to elsewhere; the uncommitted changes differ.* Nothing was repaired\.$/);
+  assert.equal(git(staged.repo, "branch", "--show-current"), "elsewhere", "the driver repaired the checkout");
+});
+
+test("start removes a worktree an unfinished review left, and a step that stops after the worktree exists removes it", () => {
+  const staged = stagePull();
+  const home = path.join(repositoryWorktreeDir(staged.repo, staged.config, { env: staged.env }).dir, ".reviews");
+  const first = toPanel(staged, "7", "correctness");
+  const left = /^The candidate's worktree \(.*\): (.*)$/m.exec(first.json.dispatch.find((entry) => entry.agent === "tagteam:adversary").prompt)[1];
+  assert.ok(fs.existsSync(left));
+  const second = start(staged, "7", "correctness");
+  assert.equal(second.status, 0, second.stderr);
+  assert.ok(!fs.existsSync(left), "the leftover worktree is still there");
+  assert.ok(second.json.say.some((line) => line.includes(left) && /one review runs at a time/.test(line)));
+  assert.ok(!git(staged.repo, "worktree", "list").includes(left));
+
+  // Setup fails inside the worktree, which is therefore taken out again.
+  const config = JSON.parse(fs.readFileSync(path.join(staged.repo, ".tagteam", "config.json"), "utf8"));
+  config.worktree.setup = ["exit 3"];
+  fs.writeFileSync(path.join(staged.repo, ".tagteam", "config.json"), JSON.stringify(config, null, 2));
+  let step = second;
+  while (!/ panel --review/.test(step.json.next)) step = follow(staged, step);
+  const stopped = review(staged, "panel", ["--review", reviewDir(step)]);
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stderr.split("\n")[0], /worktree setup command failed/);
+  assert.deepEqual(fs.existsSync(home) ? fs.readdirSync(home) : [], [], "the worktree was left behind");
+  assert.equal(git(staged.repo, "worktree", "list").split("\n").length, 1);
+});

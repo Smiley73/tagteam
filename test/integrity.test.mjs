@@ -26,6 +26,9 @@ const readme = read("README.md");
 const shippingPage = read("docs", "shipping.md");
 const docPages = DOC_FILES.map((file) => [file, read(file)]);
 const shipDriver = read("scripts", "ship.mjs");
+// The panel builders both the ship and the review driver send, which live outside either.
+const panelBuilders = read("scripts", "lib", "panel-dispatch.mjs");
+const reviewDriver = read("scripts", "review.mjs");
 const planDriver = read("scripts", "plan.mjs");
 const everything = [...commands.map((entry) => entry.text), skill].join("\n");
 
@@ -60,6 +63,7 @@ test("every prompt an agent, a command or a driver points at exists", () => {
     ...agentNames.map((name) => ({ file: `agents/${name}.md`, text: read("agents", `${name}.md`) })),
     ...commands.map((entry) => ({ file: `commands/${entry.file}`, text: entry.text })),
     { file: "scripts/ship.mjs", text: shipDriver },
+    { file: "scripts/review.mjs", text: reviewDriver },
     { file: "scripts/plan.mjs", text: planDriver }
   ];
   // One file per role, and every role whose brief is a prompt file names it:
@@ -254,7 +258,7 @@ test("every section a codex template needs is supplied by the driver that compos
   for (const template of templates) {
     const placeholders = [...read("prompts", "codex", template).matchAll(/\{\{([A-Z0-9_]+)\}\}/g)].map(([, name]) => name);
     assert.ok(placeholders.length > 0, `prompts/codex/${template} declares no sections at all`);
-    const composers = [shipDriver, planDriver].filter((source) => source.includes(`template: "${template}"`));
+    const composers = [shipDriver, panelBuilders, planDriver].filter((source) => source.includes(`template: "${template}"`));
     assert.ok(composers.length > 0, `no driver composes prompts/codex/${template}`);
     for (const name of placeholders) {
       assert.ok(composers.some((source) => new RegExp(`\\b${name}:`).test(source)),
@@ -477,15 +481,16 @@ test("the ship command names both limits its loops are bounded by, and asserts n
 // --- the driver's routes, decided statically where the driver test cannot reach ---
 
 const driverFunction = (name) => {
-  const start = shipDriver.indexOf(`function ${name}(`);
-  assert.ok(start > -1, `ship.mjs has no ${name} step`);
+  const source = shipDriver.includes(`function ${name}(`) ? shipDriver : panelBuilders;
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start > -1, `ship.mjs and the panel builders have no ${name} step`);
   // The next top-level function, whether or not it is async: a step that awaits
   // the set it records is `async function`, and a slice that ran on past it would
   // judge the step by its neighbour's source.
-  const next = /\n(?:async )?function /g;
+  const next = /\n(?:export )?(?:async )?function /g;
   next.lastIndex = start + 1;
-  const end = next.exec(shipDriver)?.index ?? -1;
-  return shipDriver.slice(start, end === -1 ? undefined : end);
+  const end = next.exec(source)?.index ?? -1;
+  return source.slice(start, end === -1 ? undefined : end);
 };
 
 test("a CI repair is a new candidate through the whole cycle: repair sends to snapshot, and verify routes by scope", () => {
@@ -557,7 +562,7 @@ test("every reporting dispatch the driver prints names the path its agent must w
 // builder added later without it fails here. The body writer writes a pull
 // request's text from facts the driver prepared, and reads no code.
 test("every dispatch builder that writes a Job line names the conventions document", () => {
-  const builders = [...shipDriver.matchAll(/\nfunction (\w+)\(/g)].map(([, name]) => name)
+  const builders = [...shipDriver.matchAll(/\nfunction (\w+)\(/g), ...panelBuilders.matchAll(/\nexport function (\w+)\(/g)].map(([, name]) => name)
     .filter((name) => driverFunction(name).includes("`Job: ") && name !== "bodyWriterDispatch");
   for (const expected of ["implementerDispatch", "redesignDispatch", "fixerDispatch", "repairDispatch", "resolverDispatch",
     "reportResendDispatch", "reviewerDispatch", "adversaryDispatch", "recheckDispatch"]) {
@@ -915,7 +920,7 @@ test("nothing a person reads still says a moved base refuses the merge, or that 
 // --- which plugin snapshot is running ---
 
 test("every command that could be run from a stale snapshot says which one is running", () => {
-  for (const file of ["status.md", "plan.md", "ship.md"]) {
+  for (const file of ["status.md", "plan.md", "ship.md", "review.md"]) {
     assert.match(read("commands", file), /scripts\/running-plugin\.mjs/,
       `commands/${file} never says which plugin snapshot is executing it`);
   }
@@ -924,7 +929,7 @@ test("every command that could be run from a stale snapshot says which one is ru
 
 test("the running-snapshot rules have one home and both commands point at it", () => {
   assert.match(skill, /^## The running snapshot$/m, "SKILL.md has no running snapshot section for the commands to point at");
-  for (const file of ["plan.md", "ship.md"]) {
+  for (const file of ["plan.md", "ship.md", "review.md"]) {
     assert.match(read("commands", file).replace(/\s+/g, " "), /\*The running snapshot\* in the skill/,
       `commands/${file} runs the snapshot check but never says how to render it`);
   }
@@ -932,7 +937,7 @@ test("the running-snapshot rules have one home and both commands point at it", (
 
 test("the snapshot report never becomes a reason to stop", () => {
   const NEVER = "never stops anything";
-  for (const file of ["plan.md", "ship.md"]) {
+  for (const file of ["plan.md", "ship.md", "review.md"]) {
     const text = read("commands", file);
     const at = text.indexOf("scripts/running-plugin.mjs");
     assert.ok(at > -1, `commands/${file} does not run the snapshot check at all`);

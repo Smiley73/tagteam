@@ -74,14 +74,18 @@ function literalNames(source) {
   return names;
 }
 
-// The ship driver composes every Claude name in one helper, `agent("<base>", job)`,
-// so its printable names are those calls' bases.
-function shipPrintable() {
-  const source = read("scripts/ship.mjs");
+// The ship and review drivers compose every Claude name in one helper,
+// `agent("<base>", job)`, which lives with the panel builders they share, so a
+// driver's printable names are those calls' bases in its own file and in that one.
+const PANEL = "scripts/lib/panel-dispatch.mjs";
+function printable(driver, least) {
+  const source = `${read(driver)}\n${read(PANEL)}`;
   const bases = [...source.matchAll(/\bagent\("([a-z-]+)", /g)].map((match) => match[1]);
-  assert.ok(new Set(bases).size >= 4, `found ${new Set(bases).size} agent("<base>", …) calls in ship.mjs; the pattern no longer matches how it names agents`);
+  assert.ok(new Set(bases).size >= least, `found ${new Set(bases).size} agent("<base>", …) calls in ${driver} and ${PANEL}; the pattern no longer matches how they name agents`);
   return new Set([...bases, ...literalNames(source)]);
 }
+const shipPrintable = () => printable("scripts/ship.mjs", 4);
+const reviewPrintable = () => printable("scripts/review.mjs", 2);
 
 // Every Claude call the plan driver can print, at the example configuration:
 // each kind of set, under every selection that chooses a different call.
@@ -130,10 +134,13 @@ test("each agent declares its name, a description and its tools, and pins only w
   }
 });
 
-test("both drivers compose a bare agent name in one helper", () => {
-  for (const driver of ["scripts/ship.mjs", "scripts/plan.mjs"]) {
-    const source = read(driver);
-    assert.equal(source.split("`tagteam:${base}`").length, 2, `${driver} composes its agent names in one helper, bare`);
+test("every driver composes a bare agent name in one helper", () => {
+  for (const file of [PANEL, "scripts/plan.mjs"]) {
+    assert.equal(read(file).split("`tagteam:${base}`").length, 2, `${file} composes its agent names in one helper, bare`);
+  }
+  for (const driver of ["scripts/ship.mjs", "scripts/review.mjs"]) {
+    assert.ok(!read(driver).includes("`tagteam:${base}`"), `${driver} composes agent names itself instead of through ${PANEL}`);
+    assert.match(read(driver), /from "\.\/lib\/panel-dispatch\.mjs"/, `${driver} does not import its agent helper from ${PANEL}`);
   }
 });
 
@@ -143,10 +150,11 @@ test("both drivers compose a bare agent name in one helper", () => {
 test("each command grants exactly the agents its driver can print, once each, and every grant has an agent file", () => {
   const shipGrants = new Set([...shipPrintable(), "step-helper"]);
   const planGrants = new Set([...planPrintable(), "step-helper"]);
-  for (const [command, printable] of [["commands/ship.md", shipGrants], ["commands/plan.md", planGrants]]) {
+  // The review command sends its agents from the session, so it needs no helper.
+  for (const [command, printed] of [["commands/ship.md", shipGrants], ["commands/plan.md", planGrants], ["commands/review.md", reviewPrintable()]]) {
     const granted = grants(command);
     assert.deepEqual(granted, [...new Set(granted)], `${command} grants an agent twice`);
-    assert.deepEqual([...granted].sort(), [...printable].sort(), `${command}: the grants differ from the agents its driver can print`);
+    assert.deepEqual([...granted].sort(), [...printed].sort(), `${command}: the grants differ from the agents its driver can print`);
     for (const name of granted) {
       assert.ok(fs.existsSync(path.join(root, "agents", `${name}.md`)),
         `${command} grants Agent(tagteam:${name}), which no agent file provides`);

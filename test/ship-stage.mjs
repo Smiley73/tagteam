@@ -301,7 +301,11 @@ const rest = (pull) => ({
   // A test may mark a pull request MERGED by hand, with no time recorded.
   state: pull.state === "OPEN" ? "open" : "closed",
   merged_at: pull.mergedAt ?? (pull.state === "MERGED" ? "2026-01-01T00:00:00Z" : null), merge_commit_sha: pull.mergeCommit ?? null,
-  head: { ref: pull.branch, sha: headOf(pull) }, base: { ref: pull.base }
+  // A test names a fork with headRepo, or a deleted one with null.
+  head: { ref: pull.branch, sha: headOf(pull), repo: pull.headRepo === null ? null : { full_name: pull.headRepo ?? process.env.GH_REPO } },
+  base: { ref: pull.base, repo: { full_name: process.env.GH_REPO } },
+  user: { login: pull.author ?? "author" },
+  maintainer_can_modify: pull.maintainerCanModify ?? true
 });
 // GH_STUB_VIEW_FAILS: GitHub cannot be reached for a merged pull request, so a
 // test can say what a failed read does after a merge.

@@ -202,6 +202,26 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                  plan twice is refused, two plans are not; and
                  primary-git.lock, held for the moment a ship runs git in
                  the primary checkout                                       ignored
+.tagteam/reviews/<id>/  one `/tagteam:review`, named for its target, the short
+                 reviewed commit and a stamp: record.json (the reviewed commit,
+                 its base, the target — a branch, or a pull request's number,
+                 address, head repository, head branch and head — which readers
+                 reported, and every finding as collect emitted it with the
+                 number the report gave it, its file and its line; a fix slot
+                 that a review leaves empty), intent.md (what the change is
+                 for, which the readers judge it against where a spec would
+                 stand), run.json (the driver's notes between steps), sets/,
+                 and rounds/1/ laid out as a round, its review diff the
+                 reviewed change. The folder `.tagteam/reviews/` holds a
+                 .gitignore of `*`, written with its first record, so records
+                 stay ignored without a line in the repository's own
+                 .gitignore                                                 ignored
+$W/.reviews/<id>  the worktree a review of a pull request that is not the
+                 clean checked-out commit reads from, in the same folder as a
+                 ship's worktrees ($W is that folder), under a name no plan
+                 slug can take; the report removes it, and so does any step
+                 that stops after it exists, and the next review's start
+                 removes one an unfinished review left                      removed
 ```
 
 `/tagteam:configure` can move two of the `committed` groups above — the config, and
@@ -925,6 +945,7 @@ a new commit appears — and every fix round makes one.
 | `ensure-gitignore.mjs` | Maintain the managed `.gitignore` block |
 | `notify.mjs` | Desktop notification when a run needs a person |
 | `status.mjs` | Inventory for `/tagteam:status` |
+| `review.mjs` | The review driver for `/tagteam:review`: `start`, `intent`, `lenses`, `panel`, `collect`, `report`. Resolves the branch or pull request and its base and refuses what cannot be reviewed, writes the statement of what the change is for, sends the lens readers, Codex and the adversary as one set, merges what they wrote, and renders the report and the record. It never changes the checkout and never reaches GitHub for anything but reading the pull request |
 | `list-reviewers.mjs` | Every lens the repository can review with, for `/tagteam:list-reviewers`: description, whether the brief is the repository's own, and whether it is a default; whether Codex runs. Read-only, and tolerant of a missing configuration |
 | `running-plugin.mjs` | Which snapshot is executing, and which executed files it differs from this checkout on |
 

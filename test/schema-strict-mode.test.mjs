@@ -20,13 +20,14 @@ const root = path.resolve(import.meta.dirname, "..");
 
 function codexBoundSchemas() {
   const names = new Set();
-  // The Codex invocations are composed in code now — `ship.mjs` and `plan.mjs`
-  // name the schema each call is bound to — so those files are the sources, with
+  // The Codex invocations are composed in code now — `ship.mjs`, `plan.mjs` and
+  // the panel builders they share name the schema each call is bound to — so those files are the sources, with
   // the commands and the reference kept for any schema they still name.
   const sources = [
     ...fs.readdirSync(path.join(root, "commands")).map((file) => path.join(root, "commands", file)),
     path.join(root, "skills", "tagteam", "SKILL.md"),
     path.join(root, "scripts", "ship.mjs"),
+    path.join(root, "scripts", "lib", "panel-dispatch.mjs"),
     path.join(root, "scripts", "plan.mjs")
   ];
   for (const file of sources) {
