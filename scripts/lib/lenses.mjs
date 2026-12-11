@@ -240,6 +240,58 @@ export function lensInventory({ repo } = {}) {
   };
 }
 
+// Shown for a brief with no prose after its heading, and for a configured
+// default that no brief calibrates.
+export const NO_DESCRIPTION = "no description in its brief";
+const NO_BRIEF = "no brief for this lens";
+const DESCRIPTION_LIMIT = 160;
+
+// The question a brief asks: the paragraph after its heading, on one line. The
+// heading repeats the name, so it is not a description, and a block that opens
+// with another heading is not prose.
+function briefDescription(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return NO_DESCRIPTION;
+  }
+  const lines = text.split("\n").slice(1).map((line) => line.trim());
+  const start = lines.findIndex((line) => line !== "");
+  if (start === -1 || lines[start].startsWith("#")) return NO_DESCRIPTION;
+  const end = lines.findIndex((line, index) => index > start && line === "");
+  const paragraph = lines.slice(start, end === -1 ? undefined : end).join(" ").replace(/\s+/g, " ");
+  return paragraph.length > DESCRIPTION_LIMIT ? `${paragraph.slice(0, DESCRIPTION_LIMIT - 1).trimEnd()}…` : paragraph;
+}
+
+/**
+ * Every lens this repository can review with, in the order a person is shown
+ * them: the configured defaults as `reviewers.default` gives them, then the rest
+ * alphabetically. `config` is an already-parsed configuration or null.
+ *
+ * `source` is the brief in effect (`"repository"` or `"plugin"`), and
+ * `replacesShipped` says a repository brief stands in for the one the plugin
+ * ships. A default no usable brief calibrates is listed anyway, with a null
+ * source: dropping it would hide the misconfiguration.
+ */
+export function lensCatalogue(repo, config) {
+  const { shipped, repository } = lensInventory({ repo });
+  const configured = Array.isArray(config?.reviewers?.default) ? config.reviewers.default : [];
+  const defaults = [...new Set(configured)]
+    .filter((lens) => typeof lens === "string" && LENS_NAME.test(lens) && !RESERVED_ROLES.includes(lens));
+  const others = [...new Set([...shipped, ...repository])].filter((lens) => !defaults.includes(lens)).sort();
+  return [...defaults, ...others].map((lens) => {
+    const brief = lensBrief(lens, { repo });
+    return {
+      lens,
+      description: brief.path === null ? NO_BRIEF : briefDescription(brief.path),
+      source: brief.source,
+      replacesShipped: brief.source === "repository" && shipped.includes(lens),
+      default: defaults.includes(lens)
+    };
+  });
+}
+
 /**
  * Which of these repository briefs Git is not tracking.
  *

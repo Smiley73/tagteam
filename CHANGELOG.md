@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.16
+
+- `/tagteam:list-reviewers` shows every review lens your repository can use, including your own, with one line on what each reads for. It marks the ones that run by default and says that the adversary, and Codex when it is on, always read too. It works without a plan or a configuration.
+
 ## 0.14.15
 
 - A false or overstated claim about security, privacy, encryption, where data is kept, data sharing, tracking or compliance — in a page, UI copy, a mockup, docs or metadata — is now always treated as a serious finding and fixed, not just listed under Risk. This applies to every reviewer, including the final check of a whole plan. When a spec says its claims must match named documents, contradictions are treated the same way, and documents no reviewer can reach are reported as an unmet requirement. Such findings never merge unattended. Wording nits stay minor.

@@ -114,6 +114,7 @@ without spending context on search. Without the index the agents read files; wit
 /tagteam:plan Add account recovery with auditable security events
 /tagteam:ship .tagteam/plans/add-account-recovery
 /tagteam:status
+/tagteam:list-reviewers
 ```
 
 Run `/tagteam:plan` and `/tagteam:ship` in **separate sessions**: the interview
@@ -248,6 +249,7 @@ that change documentation. A repository adds its own by committing
 `.tagteam/lenses/<lens>.md`, so a project whose correctness lives in tax years or
 dosages gets a `financial` or a `math` reviewer the plugin could never have written.
 A brief named after a shipped one replaces it; a rostered lens with no brief is refused.
+`/tagteam:list-reviewers` lists every lens a repository has, with what each reads for and which run by default.
 
 ## Reference
 
