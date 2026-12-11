@@ -2,6 +2,7 @@
 
 ## 0.14.16
 
+- `/tagteam:review` reviews the current branch, or one pull request of this repository, with the lenses you choose and the adversary, plus Codex when it is on. It needs no plan, asks what the change is for when the pull request or the commits say too little, and ends at a short report with a record under `.tagteam/reviews/`. It changes nothing in your checkout and sends nothing to GitHub.
 - `/tagteam:list-reviewers` shows every review lens your repository can use, including your own, with one line on what each reads for. It marks the ones that run by default and says that the adversary, and Codex when it is on, always read too. It works without a plan or a configuration.
 
 ## 0.14.15

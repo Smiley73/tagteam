@@ -115,6 +115,7 @@ without spending context on search. Without the index the agents read files; wit
 /tagteam:ship .tagteam/plans/add-account-recovery
 /tagteam:status
 /tagteam:list-reviewers
+/tagteam:review 251 correctness security
 ```
 
 Run `/tagteam:plan` and `/tagteam:ship` in **separate sessions**: the interview
@@ -137,6 +138,15 @@ session that offered it ends without following it. "I'll do it myself", no way t
 start a session, and a start that fails all give you the instruction as before:
 run `/tagteam:ship <plan-dir>` in a new session, or again. A stop between specs
 makes the offer only once the plan is released for another run to take it.
+
+`/tagteam:review` reads the current branch against its base, or one pull request of this
+repository, with the lenses you choose. It needs no plan. The adversary, and Codex when it is
+on, read every review as well. It asks what the change is for when the pull request or the
+commits say too little, and which lenses to use when you name none. It ends at a short
+report and a record under `.tagteam/reviews/`. It changes nothing in your checkout and
+sends nothing to GitHub. A pull request that is not the clean commit you have checked out
+is read from a throwaway worktree outside the repository. Run one review at a time in a
+repository.
 
 ### Updating
 
@@ -254,7 +264,7 @@ A brief named after a shipped one replaces it; a rostered lens with no brief is 
 ## Reference
 
 - [skills/tagteam/SKILL.md](skills/tagteam/SKILL.md) — every configuration key, the
-  artifact layout, the gates and recovery, and the Codex bridge.
+  artifact layout (a review's record included), the gates and recovery, and the Codex bridge.
 - [examples/config.json](examples/config.json) — a complete configuration.
 - [docs/shipping.md](docs/shipping.md) — every step of a ship and what stops it.
 - [docs/architecture.md](docs/architecture.md) — how tagteam is built and kept safe.
