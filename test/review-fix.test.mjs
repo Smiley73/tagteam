@@ -253,7 +253,7 @@ test("a branch that cannot be moved after the fix commit was made records the fi
   const stopped = review(staged, "fixed", ["--review", flow.dir]);
   assert.notEqual(stopped.status, 0);
   const kept = git(staged.repo, "rev-parse", `refs/tagteam/reviews/${flow.record().id}`);
-  assert.match(stopped.stderr, new RegExp(`${kept.slice(0, 12)}.*kept under refs/tagteam/reviews/`));
+  assert.match(stopped.stderr, new RegExp(`${kept.slice(0, 12)}.*kept under refs/tagteam/reviews/\\S+ feature does not hold it\\.$`, "m"));
   const { result } = flow.record().findings[0];
   assert.deepEqual([result.state, result.commit], ["committed", kept]);
   assert.equal(git(staged.repo, "rev-parse", "HEAD"), flow.reviewed);
@@ -275,6 +275,7 @@ test("a commit added while the last fixer runs stops before anything is moved, n
   assert.notEqual(stopped.status, 0);
   assert.match(stopped.stderr, new RegExp(`has a commit the review did not make: ${person.slice(0, 12)} "typed while the fixer ran"`));
   assert.match(stopped.stderr, new RegExp(`${one.slice(0, 12)}.*kept under refs/tagteam/reviews/`));
+  assert.match(stopped.stderr, new RegExp(`feature now holds it, above ${reviewed.slice(0, 12)}, and was not moved back to leave the fixes uncommitted\\.$`, "m"));
   assert.deepEqual(commitsAbove(staged.repo, reviewed), [one, person], "the stop changed the branch");
   assert.equal(git(staged.repo, "rev-parse", "HEAD"), person, "a reset happened");
   assert.ok(fs.existsSync(path.join(staged.repo, "other.js")), "the fixer's edit was lost");
@@ -282,6 +283,32 @@ test("a commit added while the last fixer runs stops before anything is moved, n
   assert.equal(record.fix.ended.state, "stopped");
   assert.match(record.fix.ended.reason, /typed while the fixer ran/);
   assert.deepEqual(record.findings.map((entry) => entry.result.state), ["committed", "not-attempted"]);
+});
+
+test("a stop at the end check says the branch holds the fix commits, and in uncommitted mode that it was not moved back", () => {
+  const run = twoFixes("uncommitted");
+  const { staged, reviewed } = run;
+  const [one, two] = commitsAbove(staged.repo, reviewed);
+  fs.writeFileSync(path.join(staged.repo, "scratch.txt"), "x\n");
+  readers(run.recheck, run.record, (reader, ids) => ids.map((id) => ({ id, resolved: true, evidence: "fine" })), two);
+  const stopped = review(staged, "rechecked", ["--review", run.dir]);
+  assert.notEqual(stopped.status, 0, "the end check let a dirty tree through");
+  assert.match(stopped.stderr, new RegExp(`2 fix commits were made, ${one.slice(0, 12)}, ${two.slice(0, 12)}, and are kept under refs/tagteam/reviews/\\S+ `
+    + `feature now holds them, above ${reviewed.slice(0, 12)}, and was not moved back to leave the fixes uncommitted\\.$`, "m"));
+  assert.equal(git(staged.repo, "rev-parse", "refs/heads/feature"), two, "the stop moved the branch");
+});
+
+test("a stop that left the last fix commit off the branch says which fix commits the branch holds", () => {
+  const flow = reported({ correctness: [finding("sum is wrong", 1), finding("no guard", 2)] });
+  const { staged, reviewed } = flow;
+  const asked = choose(flow, "all", "committed");
+  fixer(staged, asked, { edits: EDITS });
+  fixer(staged, follow(staged, asked), { edits: EDITS });
+  const [one] = commitsAbove(staged.repo, reviewed);
+  fs.writeFileSync(path.join(git(staged.repo, "rev-parse", "--absolute-git-dir"), "refs", "heads", "feature.lock"), "");
+  const stopped = review(staged, "fixed", ["--review", flow.dir]);
+  assert.notEqual(stopped.status, 0);
+  assert.match(stopped.stderr, new RegExp(`2 fix commits were made, ${one.slice(0, 12)}, [0-9a-f]{12}, .* feature now holds only ${one.slice(0, 12)}, above ${reviewed.slice(0, 12)}\\.$`, "m"));
 });
 
 test("a fixer that changes tagteam's own state stops the fix, saying what changed, and commits nothing", () => {
@@ -296,6 +323,33 @@ test("a fixer that changes tagteam's own state stops the fix, saying what change
   assert.equal(git(flow.staged.repo, "rev-parse", "HEAD"), flow.reviewed, "something was committed");
   assert.match(fs.readFileSync(spec, "utf8"), /an edit a fix commit would leave out/);
 });
+
+// git's status of .tagteam/ reads the same before and after each of these, so
+// only what the files hold tells that a fixer changed them.
+const DRAFT = path.join(".tagteam", "plans", "draft");
+const SPEC = path.join(".tagteam", "plans", "demo", "specs", "01-a.md");
+for (const [what, spoil, said] of [
+  ["edits a file of an untracked draft plan", (repo) => fs.appendFileSync(path.join(repo, DRAFT, "goal.md"), "more\n"), /\(\.tagteam\/plans\/draft\/goal\.md was edited\)/],
+  ["adds a file to an untracked draft plan", (repo) => fs.writeFileSync(path.join(repo, DRAFT, "new.md"), "new\n"), /\(now \?\? \.tagteam\/plans\/draft\/new\.md\)/],
+  ["edits a tracked tagteam file that was already modified", (repo) => fs.appendFileSync(path.join(repo, SPEC), "more\n"), /\(\.tagteam\/plans\/demo\/specs\/01-a\.md was edited\)/]
+]) {
+  test(`a fixer that ${what} stops the fix, though git's status of .tagteam/ reads as it did`, () => {
+    const staged = stageBranch();
+    fs.mkdirSync(path.join(staged.repo, DRAFT), { recursive: true });
+    fs.writeFileSync(path.join(staged.repo, DRAFT, "goal.md"), "# A plan being drafted\n");
+    fs.appendFileSync(path.join(staged.repo, SPEC), "an edit made before the review\n");
+    const flow = reported({ correctness: [finding("sum is wrong")] }, staged);
+    const asked = choose(flow, "all", "committed");
+    const status = git(staged.repo, "status", "--porcelain", "--", ".tagteam");
+    spoil(staged.repo);
+    assert.equal(git(staged.repo, "status", "--porcelain", "--", ".tagteam"), status, "git's status alone tells this change");
+    fixer(staged, asked, { edits: { "sum is wrong": { "sum.js": "export const x = 1;\n" } } });
+    const stopped = review(staged, "fixed", ["--review", flow.dir]);
+    assert.notEqual(stopped.status, 0, "a fixer's change under .tagteam/ was left uncommitted without a word");
+    assert.match(stopped.stderr.split("\n")[0], said);
+    assert.equal(git(staged.repo, "rev-parse", "HEAD"), flow.reviewed, "something was committed");
+  });
+}
 
 test("a reader whose verdict is missing or about another commit leaves its findings with no verdict, a fixer that changed nothing is not re-checked, and a declined trust claim is unresolved", () => {
   const staged = stageBranch();

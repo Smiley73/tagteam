@@ -15,7 +15,7 @@
 // as commits or as uncommitted edits. Nothing is sent to GitHub.
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isMain } from "./lib/is-main.mjs";
@@ -39,7 +39,7 @@ import { advanceRef, fixCommit, NULL_OID } from "./lib/fix-commit.mjs";
 import { fillRulings } from "./lib/rulings.mjs";
 import { buildRecord, readRecord, recordPath, updateRecord, writeRecord } from "./lib/review-record.mjs";
 import { sandboxTrial } from "./sandbox-trial.mjs";
-import { primaryStatus } from "./snapshot-candidate.mjs";
+import { parsePorcelain, primaryStatus } from "./snapshot-candidate.mjs";
 import { validateJson } from "./validate-json.mjs";
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -727,9 +727,23 @@ const readJsonOrNull = (file) => { try { return JSON.parse(fs.readFileSync(file,
 
 // What is uncommitted in the site, outside tagteam's own state.
 const dirtOf = (dir) => primaryStatus(git(dir, ["status", "--porcelain", "-z"]).stdout);
-// Tagteam's own state as git reports it, which a fixer may have changed and the
-// commit leaves out.
-const tagteamOf = (dir) => git(dir, ["status", "--porcelain", "-z", "--", ".tagteam"]).stdout;
+
+// What a file holds, to tell one state of it from another: its mode and a hash
+// of its bytes, a link's target, and nothing for what is gone or is no file.
+function holdingOf(file) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) return `link ${fs.readlinkSync(file)}`;
+    return stat.isFile() ? `${stat.mode.toString(8)} ${createHash("sha256").update(fs.readFileSync(file)).digest("hex")}` : "";
+  } catch { return ""; }
+}
+
+// Tagteam's own state, which a fixer may have changed and the commit leaves out:
+// each entry of git's status there, every untracked file on its own, with what
+// the file holds. The status alone reads the same before and after an edit to a
+// file that was already untracked or already modified.
+const tagteamOf = (dir) => parsePorcelain(git(dir, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".tagteam"]).stdout)
+  .map((entry) => [`${entry.status} ${entry.paths.join(" <- ")}`, holdingOf(path.join(dir, entry.paths[0]))]);
 
 const named = (entry) => `${short(entry.oid)} "${entry.subject}"`;
 
@@ -762,13 +776,28 @@ function siteProblem(site, tip, { clean }) {
 }
 
 function tagteamChange(site, before) {
-  const now = tagteamOf(site.dir);
-  if (now === before) return null;
-  const was = new Set(before.split("\0").filter(Boolean));
-  const is = new Set(now.split("\0").filter(Boolean));
-  const changes = [...is].filter((entry) => !was.has(entry)).map((entry) => `now ${entry}`)
-    .concat([...was].filter((entry) => !is.has(entry)).map((entry) => `no longer ${entry}`));
+  const was = new Map(before);
+  const is = new Map(tagteamOf(site.dir));
+  const changes = [...is.keys()].filter((entry) => !was.has(entry)).map((entry) => `now ${entry}`)
+    .concat([...was.keys()].filter((entry) => !is.has(entry)).map((entry) => `no longer ${entry}`))
+    .concat([...is].filter(([entry, holds]) => was.has(entry) && was.get(entry) !== holds).map(([entry]) => `${entry.slice(3)} was edited`));
+  if (changes.length === 0) return null;
   return `tagteam's own state under .tagteam/ changed while a fixer ran (${changes.slice(0, 4).join("; ")}), and a fix commit leaves .tagteam/ out`;
+}
+
+// Which of the fix commits the site's ref holds as a stop finds it. A fix commit
+// is on the person's branch from the moment it is made, and uncommitted mode
+// moves the branch back only at the end, so the private reference alone is not
+// where the fixes are.
+function heldAt(dir, fix) {
+  const site = readJson(fixSitePath(dir));
+  const made = fix.commits.map((entry) => entry.commit);
+  const held = made.filter((commit) => git(site.dir, ["merge-base", "--is-ancestor", commit, site.ref], { allowFailure: true }).status === 0);
+  const name = site.ref === "HEAD" ? `the detached HEAD in ${site.dir}` : branchOf(site.ref);
+  const them = made.length === 1 ? "it" : "them";
+  if (held.length === 0) return `${name} does not hold ${them}.`;
+  return `${name} now holds ${held.length === made.length ? them : `only ${held.map(short).join(", ")}`}, above ${short(site.start)}`
+    + `${fix.mode === "uncommitted" ? ", and was not moved back to leave the fixes uncommitted" : ""}.`;
 }
 
 // A stop in the middle of a fix: nothing is repaired or moved, the record says
@@ -789,7 +818,7 @@ function stopFix(run, dir, problem) {
   });
   const made = fix.commits.map((entry) => short(entry.commit));
   throw new Stop(`${problem}. The review repaired nothing and left the checkout as this stop found it. `
-    + `${made.length === 0 ? "No fix commit was made." : `${plural(made.length, "fix commit")} ${made.length === 1 ? "was" : "were"} made, ${made.join(", ")}, and ${made.length === 1 ? "is" : "are"} kept under ${fix.reference}.`}`);
+    + `${made.length === 0 ? "No fix commit was made." : `${plural(made.length, "fix commit")} ${made.length === 1 ? "was" : "were"} made, ${made.join(", ")}, and ${made.length === 1 ? "is" : "are"} kept under ${fix.reference}. ${heldAt(dir, fix)}`}`);
 }
 
 // Offer step: after the report, in the branch form, when something in it is code.
