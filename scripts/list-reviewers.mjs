@@ -29,5 +29,5 @@ export function listReviewers(repoRoot) {
 }
 
 if (isMain(import.meta.url)) {
-  process.stdout.write(`${JSON.stringify(listReviewers(process.argv[2] ?? "."), null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify(listReviewers(process.argv[2]), null, 2)}\n`);
 }

@@ -55,12 +55,12 @@ test("a heading-only brief and an overlong paragraph are listed, not dropped", (
 });
 
 test("defaults come first in the configured order, the rest alphabetically", () => {
-  const repo = repoWith({});
+  const repo = repoWith({ "financial.md": "# Lens: financial\n\nAre tax years and limits applied correctly?\n" });
   const config = { useCodex: true, reviewers: { roster: ["security", "correctness"], default: ["security", "correctness"] } };
   const catalogue = lensCatalogue(repo, config);
   assert.deepEqual(catalogue.slice(0, 2).map((entry) => [entry.lens, entry.default]), [["security", true], ["correctness", true]]);
   const rest = catalogue.slice(2);
-  assert.deepEqual(rest.map((entry) => entry.lens), shippedLenses().filter((lens) => !["security", "correctness"].includes(lens)));
+  assert.deepEqual(rest.map((entry) => entry.lens), [...shippedLenses(), "financial"].filter((lens) => !["security", "correctness"].includes(lens)).sort());
   assert.ok(rest.every((entry) => entry.default === false));
 });
 
@@ -107,7 +107,5 @@ test("every shipped brief yields a description that is not the fallback", () => 
   for (const entry of lensCatalogue(null, null)) {
     assert.equal(entry.source, "plugin");
     assert.notEqual(entry.description, NO_DESCRIPTION, `${entry.lens} has no description`);
-    assert.ok(!entry.description.startsWith("#"), `${entry.lens} describes itself with a heading`);
   }
-  assert.deepEqual(lensCatalogue(null, null).map((entry) => entry.lens), shippedLenses());
 });

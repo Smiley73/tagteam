@@ -243,7 +243,7 @@ export function lensInventory({ repo } = {}) {
 // Shown for a brief with no prose after its heading, and for a configured
 // default that no brief calibrates.
 export const NO_DESCRIPTION = "no description in its brief";
-export const NO_BRIEF = "no brief for this lens";
+const NO_BRIEF = "no brief for this lens";
 const DESCRIPTION_LIMIT = 160;
 
 // The question a brief asks: the paragraph after its heading, on one line. The
