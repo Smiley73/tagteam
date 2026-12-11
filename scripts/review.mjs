@@ -111,7 +111,18 @@ const nextCommand = (step, dir, extra = "") => `node ${q(path.join(SCRIPTS, "rev
 const runFile = (dir) => path.join(dir, "run.json");
 const roundDir = (dir) => path.join(dir, "rounds", String(FIRST_ROUND));
 const findingsDir = (dir) => path.join(roundDir(dir), "findings");
-const readTreeOf = (run) => run.worktree ?? run.repo;
+
+// Where the readers read: the checkout when the review is in place, otherwise
+// its own worktree. A review that is not in place never falls back to the
+// checkout, which may be at another commit: a stop takes the worktree away, and
+// a reader sent after it would be judging code that is not the reviewed commit.
+function readTreeOf(run) {
+  if (run.inPlace) return run.repo;
+  if (!run.worktree || !fs.existsSync(run.worktree)) {
+    throw new Stop("The worktree this review reads from is gone, so nothing more can be sent; run /tagteam:review again.");
+  }
+  return run.worktree;
+}
 
 function loadRun(options) {
   if (!options.review) throw new Stop("--review <dir> is required");
@@ -462,15 +473,23 @@ function readerCalls(run, dir, config, { only = null, resend = false } = {}) {
   try { briefs = resolveLensBriefs(run.lenses, { repo: run.repo }); } catch (error) { throw new Stop(error.message); }
   const ctx = { repo: run.repo, config, worktree: readTreeOf(run), codexRoot: path.join(run.repo, ".tagteam") };
   const round = roundDir(dir);
+  // A lens reviewer has no shell and inherits the session's checkout, so where
+  // the reviewed commit is checked out is told to it; the adversary's prompt
+  // already carries it.
+  const treeLines = run.inPlace ? [] : [`The candidate's worktree (read the surrounding source there, never in the session's checkout, and never edit it): ${ctx.worktree}`];
+  // The label is typed into a double-quoted shell argument by whoever relays a
+  // set's arrival, and a branch name may hold `$(...)`, so it carries a
+  // sanitised name, as the record id does.
+  const branchName = run.target.kind === "branch" ? run.target.branch.replace(/[^A-Za-z0-9._/-]+/g, "-") : null;
   const target = {
-    label: `${run.target.kind === "branch" ? `branch ${run.target.branch}` : `pull request #${run.target.number}`} at ${short(run.reviewedCommit)}`,
+    label: `${run.target.kind === "branch" ? `branch ${branchName}` : `pull request #${run.target.number}`} at ${short(run.reviewedCommit)}`,
     specPath: path.join(dir, "intent.md"),
     dir: round
   };
   const wanted = (reader) => only === null || only.includes(reader);
   const calls = run.lenses.filter(wanted).map((lens) => {
     const job = lensJobOf(resolved, lens);
-    return { reader: lens, name: `the ${lens} reviewer`, job, dispatch: reviewerDispatch(ctx, target, run.reviewedCommit, lens, briefs[lens], job) };
+    return { reader: lens, name: `the ${lens} reviewer`, job, dispatch: reviewerDispatch(ctx, target, run.reviewedCommit, lens, briefs[lens], job, treeLines) };
   });
   if (usesCodex(config) && wanted("codex")) {
     const job = resolved.jobs["review-codex"];
@@ -630,28 +649,22 @@ async function report(options) {
   const judged = run.panel && readSet(path.join(dir, "sets", run.panel.set), run.panel.set)?.closed;
   if (!judged || !fs.existsSync(reviewFile)) throw new Stop("Nothing has been collected for this review yet; run collect first.", 2);
   const review = readJson(reviewFile);
-  try {
-    const record = buildRecord({
-      id: run.id, dir, reviewedCommit: run.reviewedCommit, base: run.base, target: run.target, inPlace: run.inPlace, lenses: run.lenses,
-      readers: {
-        expected: review.expected, reported: review.present.map((entry) => entry.lens),
-        missing: review.missing.map((gap) => ({ reader: gap.lens, reason: gap.reason }))
-      },
-      intent: run.intent, diff: run.diff, findings: review.findings, createdAt: run.createdAt
-    });
-    writeRecord(dir, record);
-    const changes = checkoutChanges(run.repo, run.checkout);
-    const notes = changes.length > 0 ? [`The checkout changed while the review ran: ${changes.join("; ")}. Nothing was repaired.`] : [];
-    const trouble = run.worktree ? await removeWorktree(run.repo, run.worktree) : null;
-    if (trouble) notes.push(trouble);
-    run.worktree = null;
-    saveRun(dir, run);
-    emit({ say: [], report: renderReport({ run, dir, review, record, notes }) });
-  } catch (error) {
-    // An interrupted report leaves nothing behind either.
-    if (run.worktree) await removeWorktree(run.repo, run.worktree);
-    throw error;
-  }
+  const record = buildRecord({
+    id: run.id, dir, reviewedCommit: run.reviewedCommit, base: run.base, target: run.target, inPlace: run.inPlace, lenses: run.lenses,
+    readers: {
+      expected: review.expected, reported: review.present.map((entry) => entry.lens),
+      missing: review.missing.map((gap) => ({ reader: gap.lens, reason: gap.reason }))
+    },
+    intent: run.intent, diff: run.diff, findings: review.findings, createdAt: run.createdAt
+  });
+  writeRecord(dir, record);
+  const changes = checkoutChanges(run.repo, run.checkout);
+  const notes = changes.length > 0 ? [`The checkout changed while the review ran: ${changes.join("; ")}. Nothing was repaired.`] : [];
+  const trouble = run.worktree ? await removeWorktree(run.repo, run.worktree) : null;
+  if (trouble) notes.push(trouble);
+  run.worktree = null;
+  saveRun(dir, run);
+  emit({ say: [], report: renderReport({ run, dir, review, record, notes }) });
 }
 
 // --- the command line -----------------------------------------------------------------

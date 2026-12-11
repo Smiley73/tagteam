@@ -61,7 +61,10 @@ an `ask` or a `report`.
   Ask one question with `AskUserQuestion`, in the words given, with the options
   "Skip" and "Type a line" (the line goes under *Other*). A line: write it
   exactly as typed to `answerFile` with `Write`, and run `answers.line`. Skip: run
-  `answers.skip`. Never put what the person typed on a command line.
+  `answers.skip`. Picking "Type a line" sends no text, so when that is all they
+  picked, ask for the line again in plain text and wait for their reply; never
+  run `answers.line` before there is a line to write, and never take the option's
+  label for the line. Never put what the person typed on a command line.
 - **`ask` with `multiSelect`**: ask one multi-select question, the text as given,
   with `options` as the options. Write any names typed under *Other* exactly as
   typed to `typedFile` with `Write`, then run `answers.answered`, followed by

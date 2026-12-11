@@ -210,8 +210,12 @@ test("intent asks for a pull request with no description and for commits that ar
   const bareAsk = follow(bare, start(bare)).json;
   assert.match(bareAsk.ask, /No commit message says more than its subject/);
 
+  // One described commit among subject-only ones is enough: only a branch with no
+  // commit that says more than its subject is asked.
   const withBody = stageBranch({ message: "Add sub\n\nSubtraction, for the till." });
-  assert.equal(follow(withBody, start(withBody)).json.ask, undefined, "a commit with a body was asked");
+  git(withBody.repo, "commit", "--allow-empty", "-m", "Tidy");
+  git(withBody.repo, "commit", "--allow-empty", "-m", "Tidy again");
+  assert.equal(follow(withBody, start(withBody)).json.ask, undefined, "a branch with one described commit was asked");
 
   const dir = path.dirname(bareAsk.answerFile);
   const typed = "`code` and $(touch /tmp/review-pwned) and \"quotes\" and 'single' and ``` fences";
@@ -262,8 +266,11 @@ test("the verdict counts a major as blocking, a nit as minor and a trust claim r
   const staged = stagePull();
   const panel = toPanel(staged, "7", "correctness");
   const claim = { ...major("app.js"), severity: "minor", line: 2, title: "says nothing leaves the machine", trustClaim: true };
+  const firstParagraph = `${"A very long first paragraph about the wrong sum. ".repeat(12).trim()}`;
+  const secondParagraph = "SECOND-PARAGRAPH-ONLY words that belong to the record and not the report.";
+  const long = { ...major("app.js"), detail: `${firstParagraph}\n\n${secondParagraph}` };
   answer(panel, staged.head, {
-    correctness: [major("app.js"), { ...major("app.js"), severity: "nit", line: 2, title: "a name could be clearer" }],
+    correctness: [long, { ...major("app.js"), severity: "nit", line: 2, title: "a name could be clearer" }],
     adversary: [claim],
     codex: []
   });
@@ -275,7 +282,16 @@ test("the verdict counts a major as blocking, a nit as minor and a trust claim r
   assert.match(reported.json.report, /says nothing leaves the machine \(app\.js:2\)\n {3}.*Raised from minor, because it makes a claim about how data is protected\./);
   assert.match(lines.at(-1), /^Record: .*record\.json$/);
 
+  // A blocking finding's paragraph is the first paragraph of its detail, cut at the cap.
+  assert.ok(firstParagraph.length > 400);
+  const longLine = lines.find((line) => line.startsWith("   A very long first paragraph"));
+  assert.ok(longLine, reported.json.report);
+  assert.ok(longLine.endsWith("…"), "a first paragraph over the cap was not cut");
+  assert.ok(longLine.length <= 3 + 400, `the paragraph runs to ${longLine.length} characters`);
+  assert.ok(!reported.json.report.includes("SECOND-PARAGRAPH-ONLY"), "a second paragraph reached the report");
+
   const record = JSON.parse(fs.readFileSync(lines.at(-1).slice("Record: ".length), "utf8"));
+  assert.ok(record.findings.some((finding) => finding.detail === `${firstParagraph}\n\n${secondParagraph}`), "the record lost the full detail");
   assert.equal(record.reviewedCommit, staged.head);
   assert.deepEqual(record.target, {
     kind: "pull-request", number: 7, url: "https://example.invalid/pull/7", headRepository: "tagteam-test/stub", headBranch: "feature",
@@ -376,4 +392,46 @@ test("start removes a worktree an unfinished review left, and a step that stops 
   assert.match(stopped.stderr.split("\n")[0], /worktree setup command failed/);
   assert.deepEqual(fs.existsSync(home) ? fs.readdirSync(home) : [], [], "the worktree was left behind");
   assert.equal(git(staged.repo, "worktree", "list").split("\n").length, 1);
+});
+
+test("a lens reviewer is told where the pull request's worktree is, and one reading in place is not", () => {
+  const staged = stagePull();
+  const panel = toPanel(staged, "7", "correctness");
+  const worktree = /^The candidate's worktree \(.*\): (.*)$/m.exec(panel.json.dispatch.find((entry) => entry.agent === "tagteam:adversary").prompt)[1];
+  const lens = panel.json.dispatch.find((entry) => /^Lens: correctness$/m.test(entry.prompt));
+  assert.ok(lens.prompt.split("\n").some((line) => line.startsWith("The candidate's worktree") && line.endsWith(`: ${worktree}`)), lens.prompt);
+
+  const inPlace = toPanel(stageBranch(), "correctness");
+  const lensInPlace = inPlace.json.dispatch.find((entry) => /^Lens: correctness$/m.test(entry.prompt));
+  assert.ok(!lensInPlace.prompt.split("\n").some((line) => line.startsWith("The candidate's worktree")), "a review in place named a worktree");
+});
+
+test("a branch name with shell syntax in it never reaches a dispatch label", () => {
+  const staged = stageBranch();
+  git(staged.repo, "branch", "-m", "fix$(touch${IFS}pwned)`id`");
+  const panel = toPanel(staged, "correctness");
+  const labels = [...panel.json.dispatch.map((entry) => entry.description), ...panel.json.set.labels];
+  assert.ok(labels.length > 0);
+  for (const label of labels) assert.ok(!/[$`(){}|;&<>"']/.test(label), `a label carries shell syntax: ${label}`);
+  assert.ok(labels.every((label) => label.includes("branch fix-touch-IFS-pwned-id")), labels.join("\n"));
+});
+
+test("a reader re-sent after a stop took the review's worktree away is refused, not pointed at the checkout", () => {
+  const staged = stagePull();
+  const panel = toPanel(staged, "7", "correctness");
+  answer(panel, staged.head, { adversary: null });
+  arriveAll(panel);
+  const dir = reviewDir(panel);
+  const items = path.join(dir, "rounds", "1", "unfinished.json");
+  fs.renameSync(items, `${items}.aside`);
+  const stopped = review(staged, "collect", ["--review", dir]);
+  assert.equal(stopped.status, 1, stopped.stderr);
+  const run = JSON.parse(fs.readFileSync(path.join(dir, "run.json"), "utf8"));
+  assert.equal(run.worktree, null, "the stop left the worktree recorded");
+
+  fs.renameSync(`${items}.aside`, items);
+  const again = review(staged, "collect", ["--review", dir]);
+  assert.equal(again.status, 1, "a reader was sent again with no worktree to read");
+  assert.equal(again.stdout, "", again.stdout);
+  assert.match(again.stderr.split("\n")[0], /worktree this review reads from is gone/);
 });

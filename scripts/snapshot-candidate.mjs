@@ -333,10 +333,12 @@ export function snapshotCandidate(options) {
   // response. Resolve the keyword matches here and relay only the hits.
   const matchedKeywords = matchKeywords(config, addedLines);
   const worktreeHead = git(worktree, ["rev-parse", "HEAD"]).stdout.trim();
-  // Judged the way the primary checkout is, because a review of a checkout in
-  // place reads one directory as both, and tagteam's own state in it is not a
-  // change made after the commit.
-  const worktreeStatus = primaryStatus(git(worktree, ["status", "--porcelain", "-z"]).stdout);
+  // A review of a checkout in place reads one directory as both, and tagteam's
+  // own state in it is not a change made after the commit. A ship's worktree is
+  // a separate checkout, and there every change counts.
+  const worktreeStatus = path.resolve(worktree) === path.resolve(primary)
+    ? primaryStatus(git(worktree, ["status", "--porcelain", "-z"]).stdout)
+    : git(worktree, ["status", "--porcelain"]).stdout;
   const treeClean = primaryStatus(git(primary, ["status", "--porcelain", "-z"]).stdout);
   if (worktreeHead !== candidateOid) {
     throw new Error(`shipping worktree HEAD ${worktreeHead} does not match candidate ${candidateOid}`);
