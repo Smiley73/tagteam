@@ -256,7 +256,7 @@ function recordIdFor(targetName, oid) {
   return refNameErrors("review name", id).length === 0 ? id : `review-${short(oid)}-${stampNow()}`;
 }
 
-function pullRequestFacts(repo, pr, say) {
+function pullRequestFacts(repo, pr) {
   const hub = github(repo);
   const auth = hub.signedIn();
   if (auth.status !== 0) throw new Stop(`GitHub is not signed in here, so a pull request cannot be read: ${firstLine(failureOf(auth))}`);
@@ -269,10 +269,11 @@ function pullRequestFacts(repo, pr, say) {
   if (viewed.status !== 0) throw new Stop(`Could not read pull request #${pr.number}: ${firstLine(failureOf(viewed))}`);
   const view = viewed.pr;
   const headRepository = viewed.json?.head?.repo?.full_name ?? null;
-  if (headRepository === null || headRepository.toLowerCase() !== named.slug.toLowerCase()) {
-    say.push(`This pull request comes from ${headRepository ?? "a repository that no longer exists"}, not from ${named.slug}. The adversary may run its code on this machine.`);
-  }
-  return { view, headRepository };
+  // A head that is not this repository's, or whose repository is gone, is a
+  // stranger's code: where it comes from, or null for one of this repository's.
+  const stranger = headRepository === null || headRepository.toLowerCase() !== named.slug.toLowerCase()
+    ? `This pull request comes from ${headRepository ?? "a repository that no longer exists"}, not from ${named.slug}` : null;
+  return { view, headRepository, stranger };
 }
 
 async function start(options) {
@@ -292,8 +293,9 @@ async function start(options) {
   let inPlace;
   let intentFrom;
   let name;
+  let foreignHead = false;
   if (pr) {
-    const { view, headRepository } = pullRequestFacts(repo, pr, say);
+    const { view, headRepository, stranger } = pullRequestFacts(repo, pr);
     reviewedCommit = view.headRefOid;
     await ensurePullHead(repo, pr.number, reviewedCommit);
     base = await resolveBase(repo, view.baseRefName, { fallbackToLocal: false });
@@ -301,6 +303,11 @@ async function start(options) {
       kind: "pull-request", number: pr.number, url: view.url, headRepository, headBranch: view.headRefName, head: reviewedCommit, baseBranch: view.baseRefName
     };
     inPlace = reviewedCommit === checkout.head && checkout.status === "";
+    foreignHead = stranger !== null;
+    if (stranger) {
+      say.push(inPlace ? `${stranger}. The adversary may run its code on this machine.`
+        : `${stranger}, so its worktree is not set up: none of your untracked files are copied into it and no setup command runs on its code. The adversary may still run its code on this machine.`);
+    }
     intentFrom = { kind: "pull-request", title: view.title, body: view.body };
     name = `pr-${pr.number}`;
   } else {
@@ -338,7 +345,7 @@ async function start(options) {
   const dir = path.join(ensureReviewsIgnored(repo), id);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   saveRun(dir, {
-    id, repo, reviewedCommit, checkout, target, inPlace, intentFrom, lensArgs, lenses: null, worktree: null, worktreeHome,
+    id, repo, reviewedCommit, checkout, target, inPlace, foreignHead, intentFrom, lensArgs, lenses: null, worktree: null, worktreeHome,
     base: { commit: baseCommit, branch: target.kind === "branch" ? config.base : target.baseBranch, ref: base.ref, stale: base.stale },
     createdAt: new Date().toISOString()
   });
@@ -530,6 +537,10 @@ async function makeWorktree(run, dir, config) {
   // Recorded at once, so that a stop in what follows finds it and removes it.
   run.worktree = worktree;
   saveRun(dir, run);
+  // A stranger's code is left as checked out. Setup would copy the person's
+  // untracked files in beside it and run the repository's commands on it, and
+  // nobody was asked.
+  if (run.foreignHead) return;
   // Outside the lock on purpose: setup runs the repository's own commands.
   node("worktree-setup.mjs", ["--primary", run.repo, "--worktree", worktree, "--config", path.join(run.repo, ".tagteam", "config.json")]);
 }

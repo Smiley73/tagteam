@@ -199,6 +199,39 @@ test("a pull request whose head is the clean checked-out commit is read in place
   assert.match(start(staged, "7", "correctness").json.say.at(-1), /from a separate worktree/);
 });
 
+test("a pull request from another repository is read from a worktree that is not set up, and one from this repository is set up", () => {
+  // A repository whose setup copies an untracked file in and runs a command,
+  // reviewed up to its panel: what `start` said, the worktree, and whether
+  // either half of setup happened. The command leaves its mark outside the tree.
+  const reviewed = (headRepo) => {
+    const staged = stagePull({ headRepo });
+    const file = path.join(staged.repo, ".tagteam", "config.json");
+    const config = JSON.parse(fs.readFileSync(file, "utf8"));
+    const ran = path.join(staged.dir, "setup-ran");
+    config.worktree.copyUntracked = [".tagteam/ships/local.env"];
+    config.worktree.setup = [`touch ${JSON.stringify(ran)}`];
+    fs.writeFileSync(file, JSON.stringify(config, null, 2));
+    fs.mkdirSync(path.join(staged.repo, ".tagteam", "ships"), { recursive: true });
+    fs.writeFileSync(path.join(staged.repo, ".tagteam", "ships", "local.env"), "TOKEN=secret\n");
+    const started = start(staged, "7", "correctness");
+    assert.equal(started.status, 0, started.stderr);
+    let step = started;
+    while (!step.json.dispatch) step = follow(staged, step);
+    const tree = /^The candidate's worktree \(.*\): (.*)$/m.exec(step.json.dispatch.find((entry) => entry.agent === "tagteam:adversary").prompt)[1];
+    return { said: started.json.say, tree, ran: fs.existsSync(ran), copied: fs.existsSync(path.join(tree, ".tagteam", "ships", "local.env")) };
+  };
+
+  const fork = reviewed("stranger/fork");
+  assert.ok(fs.existsSync(path.join(fork.tree, "app.js")), "the fork's worktree was not made");
+  assert.ok(!fork.ran, "a setup command ran on a stranger's code");
+  assert.ok(!fork.copied, "an untracked file was copied in beside a stranger's code");
+  assert.ok(fork.said.some((line) => /comes from stranger\/fork, not from .*, so its worktree is not set up: none of your untracked files are copied into it and no setup command runs on its code\. The adversary may still run its code on this machine\.$/.test(line)), fork.said.join("\n"));
+
+  const own = reviewed(undefined);
+  assert.ok(own.ran && own.copied, "a pull request of this repository was not set up");
+  assert.ok(!own.said.some((line) => /comes from/.test(line)), own.said.join("\n"));
+});
+
 test("intent asks for a pull request with no description and for commits that are all subject lines, and takes the answer verbatim", () => {
   const empty = stagePull({ body: "" });
   assert.match(follow(empty, start(empty, "7")).json.ask, /no description/);
