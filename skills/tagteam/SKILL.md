@@ -228,8 +228,13 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                  commit it was pinned to and when, and on each finding
                  posted its placement (inline with its file and lines, or
                  in the summary, and whether the fix went as a suggestion,
-                 a diff or a proposed repair); review-payload.json, the
-                 body sent to GitHub. The folder `.tagteam/reviews/` holds a
+                 a diff or a proposed repair); for a pull request whose
+                 fixes were chosen to be pushed, a push slot: the head
+                 repository and branch as GitHub reported them at push time,
+                 the head the branch had to be at, the commit pushed and
+                 the result (pending while git runs, then pushed, moved, or
+                 refused with the remote's reason, or not attempted with
+                 why); review-payload.json, the body sent to GitHub. The folder `.tagteam/reviews/` holds a
                  .gitignore of `*`, written with its first record, so records
                  stay ignored without a line in the repository's own
                  .gitignore                                                 ignored

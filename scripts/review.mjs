@@ -15,14 +15,15 @@
 // fixes as commits or as uncommitted edits and sends nothing anywhere. A pull
 // request's fixes are made where the reviewed head is, in the checkout when that is
 // what is checked out and otherwise in a throwaway worktree, and go to GitHub as
-// one review once the person chose to post: nothing is fixed or sent before that.
+// one review, or as commits pushed to the pull request's own branch, once the
+// person chose: nothing is fixed or sent before that.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isMain } from "./lib/is-main.mjs";
-import { failureOf, github } from "./lib/github.mjs";
+import { failureOf, github, stateOf } from "./lib/github.mjs";
 import { checksumOf } from "./lib/step-helper.mjs";
 import { arriveCommand, closeSet, readSet, readiness, recordSet } from "./dispatch-set.mjs";
 import { isPullRequestFinding } from "./collect-findings.mjs";
@@ -41,6 +42,7 @@ import {
 import { advanceRef, fixCommit, NULL_OID } from "./lib/fix-commit.mjs";
 import { fillRulings } from "./lib/rulings.mjs";
 import { buildRecord, readRecord, recordPath, updateRecord, writeRecord } from "./lib/review-record.mjs";
+import { branchProblem, pushLeased, pushPrediction, pushRemote, rangeProblem, remoteHead } from "./lib/review-push.mjs";
 import { buildReview, isBlocking, placementLine, readerName, readerNames, short, whereOf } from "./lib/review-payload.mjs";
 import { sandboxTrial } from "./sandbox-trial.mjs";
 import { parsePorcelain, primaryStatus } from "./snapshot-candidate.mjs";
@@ -879,6 +881,7 @@ function askFix(dir, record, say, problem = "") {
 // What a person may do with the findings of a pull request. Each is a code the
 // driver takes back as `--action`.
 const PULL_ACTIONS = [
+  { code: "push", label: "Push the fixes to its branch", description: "Fix the code findings, check each fix, and push the fixes to the pull request's own branch if it is still where it was reviewed" },
   { code: "post", label: "Post them as one review", description: "Fix the code findings, check each fix, and post everything as one review on the pull request" },
   { code: "none", label: "Do nothing", description: "Change nothing here and send nothing to GitHub" }
 ];
@@ -898,7 +901,7 @@ function askPull(dir, run, record, say, problem = "") {
     ask: `${problem ? `${problem} ` : ""}Do you want to act on pull request #${run.target.number}? Nothing is fixed here or sent to GitHub until you choose.`,
     questions: [
       { header: "Findings", multiSelect: false, options: findings,
-        question: `Which findings should go into the review? Choosing to post them is the go-ahead: nothing more is asked after it. The ones that are code are fixed one after another and checked again, then everything is posted as one review at ${short(run.reviewedCommit)}. `
+        question: `Which findings should go into the review? Choosing to push or post them is the go-ahead: nothing more is asked after it. The ones that are code are fixed one after another and checked again, then either the fixes are pushed to the pull request's branch if it is still at ${short(run.reviewedCommit)}, or everything is posted as one review at ${short(run.reviewedCommit)}. `
           + `Pick one of the choices, or choose Other and type the numbers from the report, such as ${all.slice(0, 2).map((finding) => finding.number).join(", ")}.` },
       { header: "Action", multiSelect: false, options: PULL_ACTIONS, question: "What should be done with them?" }
     ],
@@ -1014,13 +1017,79 @@ async function choosePull(options, run, dir, config) {
   fs.rmSync(typedFile, { force: true });
   if (!PULL_ACTIONS.some((action) => action.code === options.action)) return askPull(dir, run, record, [], "Pick what to do with them.");
   const seen = pullMoved(run);
-  if (seen.moved) throw new Stop(`${movedLine(run, seen.moved)} Nothing was fixed and nothing was posted.`);
-  const numbers = chosen.findings.map((finding) => finding.number);
-  const fixNumbers = chosen.findings.filter((finding) => !isPullRequestFinding(finding)).map((finding) => finding.number);
-  updateRecord(dir, (entry) => { entry.post = { action: options.action, selected: numbers, id: null, url: null, type: null }; });
-  if (fixNumbers.length === 0) return emit({ say: ["None of the chosen findings is code a fixer could change, so they are posted as they are."], next: nextCommand("post", dir) });
+  if (seen.moved) throw new Stop(`${movedLine(run, seen.moved)} Nothing was fixed and nothing was ${options.action === "push" ? "pushed" : "posted"}.`);
+  if (options.action === "push") {
+    // Asked before any fixer runs, so nobody waits through the fixes for a push that was never possible.
+    const predicted = pushPrediction(github(run.repo), seen.json);
+    if (predicted.can === false) {
+      const reason = `Pull request #${run.target.number}'s branch cannot be pushed to: ${predicted.why}.`;
+      updateRecord(dir, (entry) => {
+        entry.post = { action: "push", selected: chosen.findings.map((finding) => finding.number), id: null, url: null, type: null };
+        entry.push = { repository: seen.json.head?.repo?.full_name ?? null, branch: seen.json.head?.ref ?? null, expected: run.reviewedCommit, commit: null, result: { state: "not-attempted", reason: predicted.why } };
+      });
+      run.insteadOffered = true;
+      saveRun(dir, run);
+      return askInstead(dir, [reason], { fixed: false });
+    }
+  }
+  await startAction(options, run, dir, config, options.action, chosen.findings);
+}
+
+// The chosen findings, recorded under the action chosen for them; the code ones are
+// fixed, and what ends it is the step `settleFixes` names.
+async function startAction(options, run, dir, config, action, findings) {
+  const fixNumbers = findings.filter((finding) => !isPullRequestFinding(finding)).map((finding) => finding.number);
+  updateRecord(dir, (entry) => { entry.post = { action, selected: findings.map((finding) => finding.number), id: null, url: null, type: null }; });
+  if (fixNumbers.length === 0) {
+    return emit({
+      say: [`None of the chosen findings is code a fixer could change, so ${action === "push" ? "there is nothing to push" : "they are posted as they are"}.`],
+      next: nextCommand(action === "push" ? "push" : "post", dir)
+    });
+  }
   const site = await pullSite(run, dir, config);
   await beginFixes(options, { site, mode: null, numbers: fixNumbers });
+}
+
+// The one question asked after the person chose to push: a review in its place,
+// which reuses the same findings and fixes.
+function askInstead(dir, say, { fixed, problem = "" }) {
+  emit({
+    say,
+    ask: `${problem ? `${problem} ` : ""}Do you want to post the findings as a review on the pull request instead?`,
+    questions: [{
+      header: "Action", multiSelect: false,
+      options: [
+        { code: "post", label: "Post them as one review", description: fixed ? "Post everything as one review, with the fixes that were made" : "Fix the code findings, check each fix, and post everything as one review" },
+        { code: "none", label: "Do nothing", description: fixed ? "Send nothing to GitHub; the fixes are kept where they are" : "Change nothing here and send nothing to GitHub" }
+      ],
+      question: "Post them as a review instead?"
+    }],
+    answers: { answered: nextCommand("instead", dir, " --answered") }
+  });
+}
+
+async function instead(options) {
+  const { run, dir, config } = loadRun(options);
+  if (!run.insteadOffered || !options.answered) throw new Stop("No review was offered in place of a push; run the step the last output named.", 2);
+  const fixed = run.fix?.phase === "settled";
+  if (options.action !== "post" && options.action !== "none") return askInstead(dir, [], { fixed, problem: "Pick whether to post a review instead." });
+  run.insteadOffered = false;
+  saveRun(dir, run);
+  if (options.action === "none") {
+    if (!fixed) return emit({ say: ["Nothing was fixed and nothing was changed."] });
+    updateRecord(dir, (entry) => { entry.fix.ended = { state: "stopped", reason: "the push was refused and no review was posted" }; });
+    return emit({ say: ["Nothing was posted.", keptLine(run, dir)] });
+  }
+  const record = readRecord(dir);
+  const findings = record.findings.filter((finding) => record.post.selected.includes(finding.number));
+  if (!fixed) {
+    // The pull request may have moved while the question waited, as it may before choosing.
+    const seen = pullMoved(run);
+    if (seen.moved) throw new Stop(`${movedLine(run, seen.moved)} Nothing was fixed and nothing was posted.`);
+    return startAction(options, run, dir, config, "post", findings);
+  }
+  updateRecord(dir, (entry) => { entry.post.action = "post"; });
+  emit({ say: ["Posting the findings as a review instead."], next: nextCommand("post", dir) });
 }
 
 // Which job re-checks a finding of `reader`.
@@ -1267,28 +1336,29 @@ function settleFixes(run, dir, say) {
   if (problem) throw new Stop(problem);
   fix.phase = "settled";
   saveRun(dir, run);
-  emit({ say, next: nextCommand(run.target.kind === "pull-request" ? "post" : "land", dir) });
+  const pushing = run.target.kind === "pull-request" && readRecord(dir).post?.action === "push";
+  emit({ say, next: nextCommand(run.target.kind === "pull-request" ? (pushing ? "push" : "post") : "land", dir) });
 }
 
 const FIX_PHRASES = {
-  confirmed: (result) => `fixed in ${short(result.commit)}, and ${readerNames(result.readers)} confirmed it`,
-  "not-confirmed": (result) => `fixed in ${short(result.commit)}, but not confirmed: ${readerNames(result.readers)} says ${clip(result.evidence)}`,
-  "no-verdict": (result) => `fixed in ${short(result.commit)}, with no verdict: ${readerNames(result.readers)} gave none (${result.evidence})`
+  confirmed: (result, verb) => `${verb} in ${short(result.commit)}, and ${readerNames(result.readers)} confirmed it`,
+  "not-confirmed": (result, verb) => `${verb} in ${short(result.commit)}, but not confirmed: ${readerNames(result.readers)} says ${clip(result.evidence)}`,
+  "no-verdict": (result, verb) => `${verb} in ${short(result.commit)}, with no verdict: ${readerNames(result.readers)} gave none (${result.evidence})`
 };
 
 // The fixer's answer, for a finding it left unchanged.
 const declinedBy = (result) => (result.outcome === null ? "the fixer changed nothing and wrote no report"
   : DECLINED.has(result.outcome) ? `the fixer answered ${result.outcome}: ${result.note}` : `the fixer changed nothing, though it answered ${result.outcome}: ${result.note}`);
 
-// One line per finding that was chosen.
-function outcomeLine(finding) {
+// One line per finding that was chosen; `verb` is what was done with its commit.
+function outcomeLine(finding, verb = "fixed") {
   const result = finding.result;
   const what = `${finding.number}. ${finding.title}`;
   if (result.state === "unresolved") {
     return `${what} — unresolved, which is not a decision to leave it: ${declinedBy(result)}. It is about what the change says of how data is protected, and it is still open.`;
   }
   if (result.state === "not-attempted") return `${what} — not attempted, because the fixer changed nothing: ${result.outcome === null ? "it wrote no report" : result.note}.`;
-  return `${what} — ${FIX_PHRASES[result.state](result)}.`;
+  return `${what} — ${FIX_PHRASES[result.state](result, verb)}.`;
 }
 
 // Landing step, branch form: uncommitted mode moves the branch back to the
@@ -1361,6 +1431,7 @@ async function post(options) {
   }
   const record = readRecord(dir);
   if (!record.post) throw new Stop("Nothing was chosen to post; run offer, which asks.", 2);
+  if (record.post.action !== "post") throw new Stop("Posting was not chosen for this review; run the step the last output named.", 2);
   const selected = record.findings.filter((finding) => record.post.selected.includes(finding.number));
   if (selected.some((finding) => !isPullRequestFinding(finding)) && run.fix?.phase !== "settled") {
     throw new Stop("The fixes are not finished; run the step the last output named.", 2);
@@ -1424,6 +1495,144 @@ async function post(options) {
   });
 }
 
+// --- pushing ------------------------------------------------------------------------
+
+// A push that ends short, before it was sent or because the branch was not where
+// it was reviewed: nothing was pushed, and the fix commits are where `keptLine` says.
+function stopPush(run, dir, reason) {
+  if (run.fix) updateRecord(dir, (record) => { record.fix.ended = { state: "stopped", reason }; });
+  throw new Stop(`${reason} ${keptLine(run, dir)}`.trim());
+}
+
+// A push that cannot go, or that the remote refused: the review is offered in its
+// place, built from the same record and fixes.
+async function refusePush(run, dir, setPush, reason) {
+  setPush({ state: "refused", reason });
+  run.push = { state: "refused" };
+  run.insteadOffered = true;
+  const trouble = run.worktree ? await removeWorktree(run.repo, run.worktree) : null;
+  run.worktree = null;
+  saveRun(dir, run);
+  askInstead(dir, [`The fixes were not pushed to pull request #${run.target.number}'s branch: ${reason.split("\n").join("; ")}`, keptLine(run, dir), ...(trouble ? [trouble] : [])].filter(Boolean), { fixed: true });
+}
+
+async function push(options) {
+  const { run, dir } = loadRun(options);
+  if (run.target.kind !== "pull-request") throw new Stop("Only a pull request's fixes are pushed; run the step the last output named.", 2);
+  if (run.push) {
+    throw new Stop(run.push.state === "pushed" ? "These fixes were already pushed; see the record, and nothing was pushed again."
+      : run.push.state === "pushing" ? "An earlier push of these fixes did not finish, so the branch may have been updated; look there before reviewing again. Nothing was pushed."
+        : "This push was already tried and is not tried again; see the record for how it went.", 2);
+  }
+  const record = readRecord(dir);
+  if (record.post?.action !== "push") throw new Stop("Nothing was chosen to push; run offer, which asks.", 2);
+  const selected = record.findings.filter((finding) => record.post.selected.includes(finding.number));
+  if (selected.some((finding) => !isPullRequestFinding(finding)) && run.fix?.phase !== "settled") {
+    throw new Stop("The fixes are not finished; run the step the last output named.", 2);
+  }
+  const commits = (run.fix?.commits ?? []).map((entry) => entry.commit);
+  const tip = commits.at(-1) ?? null;
+  if (tip === null) {
+    updateRecord(dir, (entry) => {
+      entry.push = { repository: run.target.headRepository, branch: run.target.headBranch, expected: run.reviewedCommit, commit: null, result: { state: "not-attempted", reason: "no fix commit was made" } };
+    });
+    run.push = { state: "not-attempted" };
+    const trouble = run.worktree ? await removeWorktree(run.repo, run.worktree) : null;
+    run.worktree = null;
+    if (run.fix) {
+      run.fix.phase = "done";
+      updateRecord(dir, (entry) => { entry.fix.ended = { state: "landed", reason: null }; });
+    }
+    saveRun(dir, run);
+    return emit({
+      say: [...pushOutcome(dir, selected), "", "No fix commit was made, so nothing was pushed.", `Pull request #${run.target.number}: ${run.target.url}`, ...(trouble ? [trouble] : []), "", `Record: ${recordPath(dir)}`]
+    });
+  }
+  const hub = github(run.repo);
+  const viewed = hub.viewPr(run.target.number);
+  if (viewed.status !== 0) throw new Stop(`Could not read pull request #${run.target.number}: ${firstLine(failureOf(viewed))}`);
+  const head = viewed.json.head ?? {};
+  const target = { repository: head.repo?.full_name ?? null, branch: head.ref ?? null, expected: run.reviewedCommit, commit: tip };
+  const setPush = (result, extra = {}) => updateRecord(dir, (entry) => { entry.push = { ...target, ...extra, result }; });
+  const label = `${target.repository ?? "its head repository"}'s ${target.branch}`;
+  if (stateOf(viewed.json) !== "OPEN") {
+    setPush({ state: "not-attempted", reason: `the pull request is ${stateOf(viewed.json).toLowerCase()}` });
+    stopPush(run, dir, `Pull request #${run.target.number} is ${stateOf(viewed.json).toLowerCase()}, so nothing was pushed.`);
+  }
+  const range = rangeProblem(run.repo, run.reviewedCommit, commits);
+  if (range) {
+    setPush({ state: "not-attempted", reason: range });
+    stopPush(run, dir, `Nothing was pushed: ${range}.`);
+  }
+  const badName = head.repo ? branchProblem(run.repo, head.ref) : null;
+  const dest = head.repo ? (badName ? { problem: badName } : pushRemote(hub, run.repo, viewed.json)) : { problem: "its head repository no longer exists" };
+  if (dest.problem) return refusePush(run, dir, setPush, dest.problem);
+
+  const there = remoteHead(run.repo, dest.remote, target.branch);
+  if (there.error) return refusePush(run, dir, setPush, `${label} could not be read: ${there.error}`);
+  // `unread` is why the branch could not be read again, when it could not: it is known
+  // to have moved and not to be gone.
+  const movedStop = (oid, lead = "", unread = null) => {
+    const now = unread ? "somewhere else" : oid ? `at ${short(oid)}` : "gone";
+    setPush({ state: "moved", reason: unread ? `the branch moved and could not be read again: ${unread}` : `the branch is ${now}` });
+    run.push = { state: "moved" };
+    saveRun(dir, run);
+    stopPush(run, dir, `${lead}Pull request #${run.target.number} moved since the review: ${label} was at ${short(run.reviewedCommit)} and is ${now} now.${unread ? ` It could not be read again: ${unread}.` : ""} Nothing was pushed.`);
+  };
+  if (there.oid !== run.reviewedCommit) movedStop(there.oid);
+
+  setPush({ state: "pending" });
+  run.push = { state: "pushing" };
+  saveRun(dir, run);
+  let sent = pushLeased(run.repo, { remote: dest.remote, branch: target.branch, expected: run.reviewedCommit, oid: tip });
+  if (sent.state === "moved") {
+    const now = remoteHead(run.repo, dest.remote, target.branch);
+    return movedStop(now.oid, "The branch changed while the push was sent, and git refused it. ", now.error);
+  }
+  if (sent.state === "unsettled") {
+    // Git failed with no answer for the branch, which a dropped connection does after the
+    // remote took the push as well as before it: only the branch says which.
+    const now = remoteHead(run.repo, dest.remote, target.branch);
+    if (!now.error && now.oid === tip) sent = { state: "pushed" };
+    else if (!now.error && now.oid === run.reviewedCommit) sent = { state: "refused", reason: sent.reason };
+    else {
+      // The record stays pending and the run "pushing", and no review is offered in its place.
+      stopPush(run, dir, `The push ended without an answer, so ${label} may hold the fixes: look there before reviewing again. Git said: ${sent.reason.split("\n").join("; ")}. Nothing more was done.`);
+    }
+  }
+  if (sent.state === "refused") return refusePush(run, dir, setPush, sent.reason);
+
+  setPush({ state: "pushed" }, { pushedAt: new Date().toISOString() });
+  updateRecord(dir, (entry) => { entry.fix.ended = { state: "landed", reason: null }; });
+  run.push = { state: "pushed" };
+  run.fix.phase = "done";
+  const trouble = run.worktree ? await removeWorktree(run.repo, run.worktree) : null;
+  run.worktree = null;
+  saveRun(dir, run);
+  const site = readJson(fixSitePath(dir));
+  const on = site.ref === "HEAD" ? "the checked-out detached HEAD" : branchOf(site.ref);
+  const kept = site.dir !== run.repo ? `The fix commits are also kept under ${run.fix.reference}; your checkout was not touched.`
+    : `Your checkout already holds them on ${on}${dest.cross ? "" : ", so it matches the pull request"}; they are also kept under ${run.fix.reference}.`;
+  emit({
+    say: [
+      ...pushOutcome(dir, selected), "",
+      `Pushed ${plural(commits.length, "fix commit")} to ${label}, from ${short(run.reviewedCommit)} to ${short(tip)}.`,
+      `Pull request #${run.target.number}: ${viewed.json.html_url ?? run.target.url}. The branch is now at ${short(tip)}.`,
+      kept, ...(trouble ? [trouble] : []), "", `Record: ${recordPath(dir)}`
+    ]
+  });
+}
+
+// One line per chosen finding, as the fix renders them; the ones that are not code
+// were never fixed, so they were never pushed.
+function pushOutcome(dir, selected) {
+  const record = readRecord(dir);
+  return selected.map((chosen) => {
+    const finding = record.findings.find((entry) => entry.id === chosen.id);
+    return isPullRequestFinding(finding) ? `${finding.number}. ${finding.title} — about the pull request or its history, which is not code, so there was nothing to push.` : outcomeLine(finding, "pushed");
+  });
+}
+
 // --- the command line -----------------------------------------------------------------
 
 const USAGE = `usage: review.mjs <step> [options]
@@ -1438,9 +1647,11 @@ const USAGE = `usage: review.mjs <step> [options]
   fixed  --review <dir>                                      commit what a fixer changed, then send the next
   rechecked --review <dir>                                   read the verdicts, then check the branch
   land   --review <dir>                                      leave the fixes where the person chose, and say where they are
-  post   --review <dir>                                      post a pull request's chosen findings as one review`;
+  post   --review <dir>                                      post a pull request's chosen findings as one review
+  push   --review <dir>                                      push a pull request's fix commits to its own branch, while it is where it was reviewed
+  instead --review <dir> --answered --action <code>          take the answer to the review offered in place of a push`;
 
-const STEPS = { start, intent, lenses, panel, collect, report, offer, choose, fixed, rechecked, land, post };
+const STEPS = { start, intent, lenses, panel, collect, report, offer, choose, fixed, rechecked, land, post, push, instead };
 const FLAGS = new Set(["line", "skip", "answered"]);
 const VALUED = new Set(["repo", "review", "pick", "findings", "mode", "action"]);
 

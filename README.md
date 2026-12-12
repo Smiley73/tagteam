@@ -144,7 +144,7 @@ repository, with the lenses you choose. It needs no plan. The adversary, and Cod
 on, read every review as well. It asks what the change is for when the pull request or the
 commits say too little, and which lenses to use when you name none. It ends at a short
 report and a record under `.tagteam/reviews/`. It sends nothing to GitHub unless you choose
-to post a pull request's findings, below. A pull request that is not the clean commit you
+to push fixes to a pull request or post its findings, below. A pull request that is not the clean commit you
 have checked out is read from a throwaway worktree outside the repository. Run one review
 at a time in a repository.
 
@@ -173,9 +173,10 @@ is not a branch or a tag and which the outcome names. To have the fixes back as 
 choosing Uncommitted, run `git reset --hard refs/tagteam/reviews/<review name>`: it replaces the
 edits, including the files a fixer added, with the commits that hold them.
 
-After the report of a pull request review it offers to post what the report found, and asks
-two things at once: which findings (all of them, only the blocking ones, none, or the numbers
-you type) and whether to post them as one review or do nothing. Choosing to post is the
+After the report of a pull request review it offers to push or post what the report found,
+and asks two things at once: which findings (all of them, only the blocking ones, none, or the
+numbers you type) and whether to push the fixes to the pull request's branch, post the findings
+as one review, or do nothing. Choosing to push or post is the
 go-ahead: nothing is asked after it, and nothing is fixed or sent before it. The findings
 that are code are fixed and checked as above, one commit each, and then everything goes to
 GitHub as one review on the commit you reviewed. If the pull request has moved by then,
@@ -198,6 +199,26 @@ tagteam stops before fixing or posting and tells you to review it again.
 
 A review is posted at most once for a record, and a refusal from GitHub is not retried: the
 outcome gives GitHub's reasons, and the fix commits stay under their private reference.
+
+Choosing to push is the same go-ahead. The code findings are fixed and checked as above, and
+the fix commits, and nothing else, are then pushed to the pull request's own branch, in the
+repository GitHub says it comes from: a fork's branch when the pull request is from a fork,
+whatever the fork calls it and whether or not you have a remote for it. The push is an ordinary
+one and never rewrites the branch, and it goes through only while the branch on GitHub is still
+where it was when you reviewed it. If it has moved (new commits on top, rewound, rewritten or
+deleted), tagteam stops, says where the branch is now and pushes nothing; the fix commits stay
+under their private reference. The outcome has one line per finding: pushed and confirmed,
+pushed but not confirmed with the reader's reason, or left unchanged by the fixer. It also gives
+the pull request's address and the branch's new head. When every fixer left its finding
+unchanged, nothing is pushed and the outcome says so. If you fixed in your own checkout, your
+branch already holds the fixes and, for a pull request from this repository, matches it.
+
+Where tagteam can tell beforehand that you cannot push there, for a fork that does not allow
+edits from maintainers, a repository that no longer exists, or no push permission, it says so
+before any fix begins and offers to post the review instead. A push that GitHub or the branch
+refuses for another reason, such as branch protection, is reported with the reason given and
+offers the same review, built from the same findings and fixes, so nothing is fixed or checked
+again.
 
 ### Updating
 
