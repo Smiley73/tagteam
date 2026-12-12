@@ -81,9 +81,9 @@ import {
   baseVersionAt, changedLinesAt, declaredIncrease, describeEntry, nextVersion, readLinesAt, resetValuesAt, scriptedMergeProblem,
   setVersionText, versionConditionAt, versionLines, versionOnlyAt
 } from "./lib/version-lines.mjs";
-import { runnerDispatch, writeCodexCommand } from "./lib/codex-command.mjs";
 import {
-  adversaryDispatch, agent, codexForm, codexReviewDispatch, codexWithDiff, conventionsLine, conventionsPath, lensJobOf, ownLensJob, reviewerDispatch
+  adversaryDispatch, agent, codexRecheckDispatch, codexReviewDispatch, conventionsLine, fixerDispatch,
+  lensJobOf, ownLensJob, recheckDispatch, reviewerDispatch, validateLine, verifyCommandsLine
 } from "./lib/panel-dispatch.mjs";
 import { effortRefusal } from "./lib/effort-ladder.mjs";
 import { withPrimaryGitLock } from "./lib/locks.mjs";
@@ -97,6 +97,7 @@ import { isInsideRepository, legacyWorktreePath, repositoryWorktreeDir, worktree
 import { subagentModelProblem } from "./subagent-model.mjs";
 import { usesCodex } from "./lib/uses-codex.mjs";
 import { refNameErrors } from "./lib/ref-name.mjs";
+import { configIn, gpgsignIn } from "./lib/fix-commit.mjs";
 import { hasPullRequestWorkflow } from "./lib/workflows.mjs";
 import { classifyChecks, isFailed, isRunning, judgedStatus, runOf } from "./lib/ci-state.mjs";
 import {
@@ -391,24 +392,9 @@ function lensLine(resolved, lenses) {
 }
 
 // What the repository itself runs to call a candidate good, handed to the agents
-// that write code so they can run it before reporting rather than finding out at
-// the verify gate. The `when` is shown as configured and is read against the
-// spec's whole change from its base, as the gate reads it: nothing here knows
-// which files the agent will end up touching, so the agent decides which apply.
-function verifyLine(ctx) {
-  const commands = ctx.config.verify ?? [];
-  if (commands.length === 0) return "Verify commands: none configured";
-  const when = ({ globs = [], keywords = [] }) => globs.length === 0 && keywords.length === 0
-    ? "always"
-    : [...globs.map((glob) => `a path this spec changes matches ${glob}`), ...keywords.map((word) => `a line this spec adds contains "${word}"`)].join(", or ");
-  const known = failingWithoutChange(ctx);
-  return "Verify commands (run the ones that apply to everything this spec changes from its base, not only this round's edits, before you report):\n"
-    + commands.map((entry) => {
-      const base = known.get(entry.command);
-      return `- ${entry.command} (timeout ${entry.timeoutSec}s; runs when ${when(entry.when ?? {})})`
-        + (base ? ` — fails without the change: it failed on ${base.spec}'s base at ${short(base.base)}, and that run's log is ${base.logPath}` : "");
-    }).join("\n");
-}
+// that write code; see `verifyCommandsLine`. The commands known to fail without
+// the change are this ship's own.
+const verifyLine = (ctx) => verifyCommandsLine(ctx.config, failingWithoutChange(ctx));
 
 // What this ship's base checks found failing: by command, its latest run on the
 // base of any unit of the ship — a spec, the dependency unit or a whole-plan fix
@@ -425,15 +411,6 @@ function failingWithoutChange(ctx) {
   return new Map([...latestRuns(ctx.shipDir, unitOf)]
     .filter(([, run]) => run.status === "failed")
     .map(([command, run]) => [command, { ...run, spec: unitOf.get(run.base) }]));
-}
-
-// The check an agent runs on its own report before it returns, so that a report
-// the recorder would refuse is corrected while the agent that wrote it is still
-// there to correct it.
-function validateLine(ctx, file, schema) {
-  return `Check your report before you return: node ${q(path.join(SCRIPTS, "validate-json.mjs"))} --repo ${q(ctx.repo)} `
-    + `${q(path.join(PLUGIN, "schemas", schema))} ${q(file)} — it prints valid when the report passes and says what is wrong when it does not; `
-    + "correct the report until it passes.";
 }
 
 const implementReportPath = (ctx, id) => path.join(specDir(ctx, id), "implement-report.json");
@@ -502,6 +479,9 @@ function redesignDispatch(ctx, spec, briefPath, files, job) {
 // A spec's round, ordinarily; a resolve attempt's round on the plan route, whose
 // brief is the one `resolveBrief` writes.
 const specTarget = (ctx, spec, round, items, account) => ({ label: spec.id, specPath: spec.path, dir: roundDir(ctx, spec.id, round), items, account });
+const fixTarget = (ctx, spec, findings) => ({
+  label: spec.id, specPath: spec.path, goalPath: path.join(ctx.plan, "goal.md"), findings, report: fixReportPath(ctx, spec.id), verify: verifyLine(ctx)
+});
 
 // What every reader of a spec round is handed to rule on: the items its
 // candidate's own report left undone, and those of every earlier candidate that
@@ -580,56 +560,6 @@ function tryDispatch(ctx, spec, round, oid, job, candidates, out) {
       `Write your verdicts to: ${out}`
     ].join("\n")
   };
-}
-
-function recheckDispatch(ctx, spec, round, oid, lens, inputs, brief, job, pullRequest = [], outDir = null, items = null) {
-  const dir = roundDir(ctx, spec.id, round);
-  const base = lens === "adversary" ? "adversary" : "reviewer";
-  return {
-    ...agent(base, job),
-    description: `Re-check ${spec.id}: ${lens}`,
-    prompt: [
-      `Job: recheck`,
-      `Brief: ${path.join(PLUGIN, "prompts", "recheck.md")} — you are re-checking findings you raised, not reviewing fresh`,
-      ...(brief ? [`Lens brief the findings were raised through: ${brief}`] : []),
-      `Findings to judge, with their ids (judge every id in every file listed): ${inputs.join(" and ")}`,
-      `New diff: ${path.join(dir, "review.diff")} (per file under ${path.join(dir, "review.diff.d")})`,
-      ...(lens === "adversary" ? [`The post-fix worktree (copy it to repeat a check, never edit it): ${ctx.worktree}`] : []),
-      conventionsLine(ctx),
-      ...(items ? [`Unfinished items to rule on: ${items}`] : []),
-      ...pullRequest,
-      `Post-fix commit (set candidate to exactly this): ${oid}`,
-      `Write your verdicts to: ${path.join(outDir ?? path.join(dir, "recheck"), `${lens}.json`)}`
-    ].join("\n")
-  };
-}
-
-// `resend` as in `codexReviewDispatch`.
-function codexRecheckDispatch(ctx, spec, round, oid, input, job, { declinedReport = null, outDir = null, resend = false, items } = {}) {
-  const dir = roundDir(ctx, spec.id, round);
-  const diff = path.join(dir, "review.diff");
-  const out = path.join(outDir ?? path.join(dir, "recheck"), "codex.json");
-  const form = codexForm(out, resend);
-  if (!form) return null;
-  // Two templates, one per question. After a fix Codex reads new code; after a
-  // decline there is none, and it weighs the fixer's reasons instead.
-  const request = declinedReport
-    ? { template: "recheck-declined.md", fences: { FINDINGS: input, DIFF: diff, DECLINED: declinedReport, ITEMS: items } }
-    : { template: "recheck.md", fences: { FINDINGS: input, DIFF: diff, ITEMS: items } };
-  const prepared = writeCodexCommand(codexWithDiff(dir, form.onDisk, {
-    plugin: PLUGIN,
-    ...request,
-    vars: { CANDIDATE: oid, CONVENTIONS: conventionsPath(ctx) },
-    schema: "recheck.schema.json",
-    out,
-    model: job.model,
-    effort: job.effort,
-    cd: ctx.worktree,
-    slots: ctx.codexRoot,
-    maxConcurrent: ctx.config.maxConcurrentCodex,
-    reuse: !resend
-  }));
-  return runnerDispatch({ description: `Codex re-check of ${spec.id}`, ...prepared });
 }
 
 // The pull request as it is published right now — title and body — written
@@ -1145,28 +1075,6 @@ function brokenByChange(ctx, state) {
 
 const brokenNames = (broken) => listOf(broken.map(({ command }) => `\`${command}\``));
 const brokenFixRoundLine = (broken) => `${brokenNames(broken)} fail${broken.length === 1 ? "s" : ""} on this change and pass${broken.length === 1 ? "es" : ""} on the code before it, so a fix round follows.`;
-
-function fixerDispatch(ctx, spec, recordPath, job, broken = []) {
-  return {
-    ...agent("fixer", job),
-    description: `Fix ${spec.id}`,
-    prompt: [
-      `Job: fixer`,
-      `Findings to fix (only these): ${recordPath}`,
-      ...(broken.length > 0
-        ? ["Test commands this change broke, each with the log of its failing run: "
-          + broken.map(({ command, logPath }) => `${command} (${logPath})`).join("; ")]
-        : []),
-      `Spec this change implements (to read, not to work from): ${spec.path}`,
-      `The plan's goal (to read, not to work from): ${path.join(ctx.plan, "goal.md")}`,
-      `Worktree (work only beneath this path): ${ctx.worktree}`,
-      conventionsLine(ctx),
-      verifyLine(ctx),
-      validateLine(ctx, fixReportPath(ctx, spec.id), "fix-report.schema.json"),
-      `Write your fix report to: ${fixReportPath(ctx, spec.id)}`
-    ].join("\n")
-  };
-}
 
 // A landing failure this candidate is recorded to have, or null. The candidate
 // comparison is `currentGate`'s discipline: a record left by an earlier commit
@@ -2602,29 +2510,6 @@ function signsCommits(ctx) {
   if (!read.error) return read.on;
   throw Stop.beneath(`git cannot read commit.gpgsign in ${ctx.worktree}, so whether the ship's commits are to be signed is unknown, and `
     + "nothing was committed or pushed. git commit refuses that setting as well; correct it, then run this again.", read.error);
-}
-
-// `key` as git reads it in `dir` — its last value, null when unset — or git's
-// error for a value it refuses. With `shared`, what is set for `dir`'s own
-// checkout alone (git's worktree scope, `extensions.worktreeConfig`) is left
-// out: the configuration a worktree git has yet to add will read.
-function configIn(dir, key, { bool = false, shared = false } = {}) {
-  const read = git(dir, ["config", ...(bool ? ["--type=bool"] : []), ...(shared ? ["--show-scope", "--get-all"] : ["--get"]), key],
-    { allowFailure: true });
-  if (read.status === 1 && read.stderr.trim() === "") return { value: null };
-  if (read.status !== 0) return { error: (read.stderr || read.stdout || "").trim() };
-  if (!shared) return { value: read.stdout.trim() };
-  const values = read.stdout.split("\n").filter(Boolean).map((line) => line.split("\t"))
-    .filter(([scope]) => scope !== "worktree").map(([, ...value]) => value.join("\t").trim());
-  return { value: values.at(-1) ?? null };
-}
-
-// `commit.gpgsign` as git parses a boolean in `dir` — `yes`, `on` and `1` are
-// true — with unset as off, or git's error for a value it refuses. The one read
-// of the setting, behind both the ship's commits and the signature check.
-function gpgsignIn(dir, { shared = false } = {}) {
-  const read = configIn(dir, "commit.gpgsign", { bool: true, shared });
-  return read.error ? { error: read.error } : { on: read.value === "true" };
 }
 
 // A key of git's configuration as read in `dir`, or null when it is unset or empty.
@@ -5100,7 +4985,7 @@ async function tidy(options) {
   const at = new Date().toISOString();
   writeJson(tidyPath(ctx, id), { round: round.round, candidate: state.candidateOid, brief, outcome: null, at });
   writeJson(fixPendingPath(ctx, id), { round: round.round, candidate: state.candidateOid, from: "tidy", record: brief, at });
-  const dispatch = fixerDispatch(ctx, spec, brief, job);
+  const dispatch = fixerDispatch(ctx, fixTarget(ctx, spec, brief), job);
   const set = await sendForSnapshot(ctx, id, { kind: "tidy", round: round.round, dispatch, job });
   emit({
     say: [`Tidy: one fixer (${settings(job)}) is handed the ${deletions.length} deletion(s) the economy reviewer asked for, from ${brief}, and nothing else. No fix round is spent, and the spec stays in review.`],
@@ -5213,7 +5098,7 @@ async function fix(options) {
   // A fix is the person choosing to fix over an accept they may have given.
   fs.rmSync(acceptedPath(ctx, id), { force: true });
   const budget = edge.output?.budget ?? {};
-  const dispatch = fixerDispatch(ctx, spec, briefPath, job, broken);
+  const dispatch = fixerDispatch(ctx, fixTarget(ctx, spec, briefPath), job, broken);
   const set = await sendForSnapshot(ctx, id, { kind: "fix", round: round.round, dispatch, job });
   emit({
     say: [`Fix round ${budget.ordinal} of the ${budget.limit} this repository allows; fixer ${settings(job)}. It gets the blocking and major findings about the code${deletions.length > 0 ? `, and ${deletions.length} deletion(s) the economy reviewer asked for, which it may decline and which change nothing about merging` : ""}${broken.length > 0 ? `, and the test command(s) this change broke, ${brokenNames(broken)}, with their failing logs` : ""}, from ${briefPath}.`, ...prSay],
@@ -5565,13 +5450,13 @@ function recheckSetDispatch(ctx, spec, state, where, reader, resolved, pr, { res
     return adversaryDispatch(ctx, specTarget(ctx, spec, where.round, where.items, where.account), state.candidateOid, job, [...pr.lines, ...fresh], reader.output);
   }
   if (reader.role === "codex-recheck") {
-    return codexRecheckDispatch(ctx, spec, where.round, state.candidateOid, reader.input, job,
-      { declinedReport: where.given?.declined?.report ?? null, outDir: where.dir, resend, items: where.items });
+    return codexRecheckDispatch(ctx, specTarget(ctx, spec, where.round, where.items), state.candidateOid, reader.input, job,
+      { declinedReport: where.given?.declined?.report ?? null, outDir: where.dir, resend });
   }
   if (reader.lens === "adversary") {
-    return recheckDispatch(ctx, spec, where.round, state.candidateOid, "adversary", reader.inputs, null, job, [...pr.lines, ...lines], where.dir, where.items);
+    return recheckDispatch(ctx, specTarget(ctx, spec, where.round, where.items), state.candidateOid, "adversary", reader.inputs, null, job, [...pr.lines, ...lines], where.dir);
   }
-  return recheckDispatch(ctx, spec, where.round, state.candidateOid, reader.lens, reader.inputs, resolved.briefs[reader.lens], job, [...pr.lines, ...lines], where.dir, where.items);
+  return recheckDispatch(ctx, specTarget(ctx, spec, where.round, where.items), state.candidateOid, reader.lens, reader.inputs, resolved.briefs[reader.lens], job, [...pr.lines, ...lines], where.dir);
 }
 
 // The job a re-check reader runs as. The adversary is two of them in one

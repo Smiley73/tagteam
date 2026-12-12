@@ -7,6 +7,15 @@
 // `weakTest` and `deletion` included, because a later step refuses to let a
 // fixer decline a finding that was raised for a false claim — and the number the
 // report showed it under, which the person picks it by.
+//
+// A fix fills two places. Each finding it was asked to fix gains `result`, which
+// is not `fix`, the repair the finding proposed: `state` is one of `chosen`,
+// `committed`, `confirmed`, `not-confirmed`, `no-verdict`, `not-attempted` and
+// `unresolved`, with the fixer's `outcome` and `note`, the `commit` it became,
+// the recheck's `verdict` and `evidence`, and the `reader` that decided it. And
+// the review's own `fix` holds the `mode` the fixes landed in, the fix `site`,
+// the private `reference` that keeps every fix commit, the `selected` numbers,
+// and `ended`: null while it runs, then `{ state: "landed" | "stopped", reason }`.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -37,6 +46,18 @@ export function buildRecord({ id, dir, reviewedCommit, base, target, inPlace, le
     findings: findings.map((finding, index) => ({ number: index + 1, ...finding })),
     fix: null
   };
+}
+
+export function readRecord(dir) {
+  return JSON.parse(fs.readFileSync(recordPath(dir), "utf8"));
+}
+
+/** The record with `change` applied to it, written back before it is returned. */
+export function updateRecord(dir, change) {
+  const record = readRecord(dir);
+  change(record);
+  writeRecord(dir, record);
+  return record;
 }
 
 export function writeRecord(dir, record) {
