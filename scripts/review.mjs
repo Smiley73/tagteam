@@ -41,7 +41,7 @@ import {
 import { advanceRef, fixCommit, NULL_OID } from "./lib/fix-commit.mjs";
 import { fillRulings } from "./lib/rulings.mjs";
 import { buildRecord, readRecord, recordPath, updateRecord, writeRecord } from "./lib/review-record.mjs";
-import { buildReview, isBlocking, placementLine, readerName } from "./lib/review-payload.mjs";
+import { buildReview, isBlocking, placementLine, readerName, readerNames, short, whereOf } from "./lib/review-payload.mjs";
 import { sandboxTrial } from "./sandbox-trial.mjs";
 import { parsePorcelain, primaryStatus } from "./snapshot-candidate.mjs";
 import { validateJson } from "./validate-json.mjs";
@@ -65,7 +65,6 @@ class Stop extends Error {
 }
 
 const q = (value) => JSON.stringify(String(value));
-const short = (oid) => String(oid).slice(0, 12);
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const stampNow = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 const firstLine = (text) => String(text ?? "").trim().split("\n")[0];
@@ -639,7 +638,6 @@ async function collect(options) {
 
 // --- report -------------------------------------------------------------------------
 
-const whereOf = (finding) => (finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ""}` : "the change as a whole");
 const clip = (text) => (text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT - 1).trimEnd()}…` : text);
 
 // One clause on why the collector raised a finding, when it did.
@@ -679,7 +677,10 @@ function renderReport({ run, dir, review, record, notes }) {
 
 async function report(options) {
   const { run, dir } = loadRun(options);
-  if (run.fix) throw new Stop("Fixing has begun for this review, and the report is written once; see the record for how it went.", 2);
+  // The record is what holds a choice to post that no fixer followed.
+  if (run.fix || run.post || readJsonOrNull(recordPath(dir))?.post) {
+    throw new Stop("Fixing or posting has begun for this review, and the report is written once; see the record for how it went.", 2);
+  }
   const reviewFile = path.join(roundDir(dir), "review.json");
   const judged = run.panel && readSet(path.join(dir, "sets", run.panel.set), run.panel.set)?.closed;
   if (!judged || !fs.existsSync(reviewFile)) throw new Stop("Nothing has been collected for this review yet; run collect first.", 2);
@@ -1264,7 +1265,6 @@ function settleFixes(run, dir, say) {
   emit({ say, next: nextCommand(run.target.kind === "pull-request" ? "post" : "land", dir) });
 }
 
-const readerNames = (readers) => readers.map(readerName).join(" and ");
 const FIX_PHRASES = {
   confirmed: (result) => `fixed in ${short(result.commit)}, and ${readerNames(result.readers)} confirmed it`,
   "not-confirmed": (result) => `fixed in ${short(result.commit)}, but not confirmed: ${readerNames(result.readers)} says ${clip(result.evidence)}`,
@@ -1322,7 +1322,11 @@ async function land(options) {
 
 // --- posting ------------------------------------------------------------------------
 
-const DIFF_FLAGS = ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+const DIFF_FLAGS = ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+// The pull request's diff as GitHub shows it, which detects renames and keeps
+// three lines of context whatever the person's git configuration says; a line
+// outside it is a comment GitHub refuses, and the whole review with it.
+const PULL_DIFF_FLAGS = [...DIFF_FLAGS, "-M", "-U3", "--inter-hunk-context=0"];
 
 // Where the fix commits are, for the line that ends a post or a stop, or "".
 function keptLine(run, dir) {
@@ -1368,10 +1372,10 @@ async function post(options) {
   const commits = run.fix?.commits ?? [];
   const built = buildReview({
     record, selected: record.post.selected, headLines,
-    pullDiff: git(run.repo, [...DIFF_FLAGS, base, run.reviewedCommit]).stdout,
+    pullDiff: git(run.repo, [...PULL_DIFF_FLAGS, base, run.reviewedCommit]).stdout,
     fixes: commits.map((entry, at) => ({
       number: record.findings.find((finding) => finding.id === entry.id).number, commit: entry.commit,
-      diff: git(run.repo, [...DIFF_FLAGS, "-U0", at === 0 ? run.reviewedCommit : commits[at - 1].commit, entry.commit]).stdout
+      diff: git(run.repo, [...DIFF_FLAGS, "--no-renames", "-U0", at === 0 ? run.reviewedCommit : commits[at - 1].commit, entry.commit]).stdout
     })),
     author: seen.json?.user?.login ?? null,
     viewer: viewer.status === 0 && typeof viewer.json?.login === "string" ? viewer.json.login : null
@@ -1382,9 +1386,16 @@ async function post(options) {
   saveRun(dir, run);
   const sent = hub.api("POST", `repos/{owner}/{repo}/pulls/${run.target.number}/reviews`, { input: payload });
   if (sent.status !== 0) {
+    const why = failureOf(sent).split("\n").join("; ");
+    // Only an answer in the 4xx range says GitHub did not take the review. A gateway
+    // error, a dropped connection or a timeout may come after it was created, so
+    // the run stays "posting" and the person is sent to look before posting again.
+    if (!/\(HTTP 4\d\d\)/.test(sent.stderr)) {
+      stopPost(run, dir, `The review request failed, so the review may be on the pull request; look there before reviewing again: ${why}.`);
+    }
     run.post = { state: "refused" };
     saveRun(dir, run);
-    stopPost(run, dir, `GitHub refused the review and nothing was posted: ${failureOf(sent).split("\n").join("; ")}.`);
+    stopPost(run, dir, `GitHub refused the review and nothing was posted: ${why}.`);
   }
   if (!sent.json?.id) throw new Stop("GitHub accepted the review but named no id for it, so it is not recorded; look at the pull request before reviewing again.");
   updateRecord(dir, (entry) => {

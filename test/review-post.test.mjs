@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { git, write, arriveAll, outputOf, resultOf, restCalls } from "./ship-stage.mjs";
-import { MARKER, NOTICE, buildReview, parseDiff } from "../scripts/lib/review-payload.mjs";
+import { MARKER, NOTICE, buildReview } from "../scripts/lib/review-payload.mjs";
 import { answer, follow, review, reviewDir, stagePull, toPanel, where } from "./review-stage.mjs";
 
 // --- the payload module ---------------------------------------------------------------
@@ -42,7 +42,7 @@ test("a confirmed single-hunk fix inside a hunk is a suggestion over the reviewe
 
   const unconfirmed = build([{ ...finding(1), result: made("not-confirmed") }], { fixes: [{ number: 1, commit: "c".repeat(40), diff: one }] });
   assert.ok(!unconfirmed.comments[0].body.includes("suggestion"), "an unconfirmed fix was offered as a suggested change");
-  assert.match(unconfirmed.comments[0].body, /not confirmed on re-check: the correctness reviewer says it reads fine:\n\n```diff\n--- a\/app\.js\n\+\+\+ b\/app\.js\n@@ -4,1 \+4,1 @@\n-line 4\n\+fixed 4\n```/);
+  assert.match(unconfirmed.comments[0].body, /not confirmed on re-check: the correctness reviewer says it reads fine:\n\n```diff\ndiff --git a\/app\.js b\/app\.js\n--- a\/app\.js\n\+\+\+ b\/app\.js\n@@ -4 \+4,1 @@\n-line 4\n\+fixed 4\n```/);
   assert.equal(unconfirmed.placements[1].fix, "diff");
 
   // A range, a replacement holding backticks, a pure deletion and a pure insertion on a neighbouring line.
@@ -68,6 +68,31 @@ test("a finding whose line is outside every hunk, or has none, lands in the summ
   assert.match(built.body, /\*\*2\. finding 2\*\* — minor, the change as a whole \(not inline: it names no line\)/);
   // A finding in a file the diff does not touch is outside it too.
   assert.equal(build([finding(1, { file: "other.js" })]).placements[1].placed, "summary");
+});
+
+test("the edges of a hunk are inside it and the line past either edge is not", () => {
+  // The hunks cover the head's lines 1-6 and 12-18.
+  const placed = (line) => build([finding(1, { line })]).placements[1].placed;
+  for (const line of [1, 6, 12, 18]) assert.equal(placed(line), "inline", `line ${line} is on a hunk's edge`);
+  for (const line of [7, 11, 19]) assert.equal(placed(line), "summary", `line ${line} is just outside a hunk`);
+});
+
+test("a finding about the pull request or its history is in the summary even when it names a line inside the diff", () => {
+  for (const scope of ["pull-request", "history"]) {
+    const built = build([finding(1, { scope, line: 2 })]);
+    assert.deepEqual(built.comments, []);
+    assert.equal(built.placements[1].placed, "summary");
+    assert.match(built.body, /\*\*1\. finding 1\*\* — minor, app\.js:2 \(not inline: it is about the pull request or its history/);
+  }
+});
+
+test("a renamed file's lines are inside the diff only where its hunks are, keyed on the new path", () => {
+  const renamed = (...hunks) => ["diff --git a/old.js b/new.js", "similarity index 90%", "rename from old.js", "rename to new.js", "index 1..2 100644", "--- a/old.js", "+++ b/new.js", ...hunks].join("\n");
+  const placed = (pullDiff, line) => build([finding(1, { file: "new.js", line })], { pullDiff }).placements[1].placed;
+  const edited = renamed("@@ -1,4 +1,4 @@", ...context(1, 2), "-old 3", "+line 3", ...context(4, 4));
+  assert.equal(placed(edited, 3), "inline");
+  assert.equal(placed(edited, 9), "summary", "an unchanged line of a renamed file");
+  assert.equal(placed(["diff --git a/old.js b/new.js", "similarity index 100%", "rename from old.js", "rename to new.js"].join("\n"), 3), "summary", "a rename with no change");
 });
 
 test("a second fix whose lines an earlier fix shifted maps to the reviewed head's line numbers, and one that touched them is text", () => {
@@ -100,7 +125,12 @@ test("a fix that is not one change in one existing file, or lies outside the pul
   assert.equal(confirmed(fixDiff(replace(4, 1, ["not line 4"], ["x"]))), "diff", "removed lines that are not the head's");
   assert.equal(confirmed(`${fixDiff(replace(4, 1, ["line 4"], ["x"]))}\ndiff --git a/other.js b/other.js\n--- a/other.js\n+++ b/other.js\n@@ -1 +1 @@\n-a\n+b`), "diff", "two files");
   assert.equal(confirmed("diff --git a/new.js b/new.js\nnew file mode 100644\n--- /dev/null\n+++ b/new.js\n@@ -0,0 +1 @@\n+x"), "diff", "a new file");
-  assert.equal(parseDiff("diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1 @@\n--- a rule\n+++ b rule\n")[0].hunks[0].removed[0], "-- a rule");
+  // A removed line that begins with `--` is a removal, not a file header.
+  const rule = build([{ ...finding(1), result: made("confirmed") }], {
+    fixes: [{ number: 1, commit: "c", diff: fixDiff(["@@ -4 +4 @@", "--- a rule", "+++ b rule"]) }],
+    headLines: (file) => (file === "app.js" ? HEAD.map((text, at) => (at === 3 ? "-- a rule" : text)) : null)
+  });
+  assert.match(rule.comments[0].body, /```suggestion\n\+\+ b rule\n```/);
 });
 
 test("a blocking finding on someone else's PR requests changes; on one's own, with no viewer, or with only minor findings it is a plain comment", () => {
@@ -267,6 +297,42 @@ for (const [what, env, said] of [
     assert.equal(postStep(flow).status === 0, false, "a stopped post ran again");
   });
 }
+
+test("a review request that fails without a refusal may have been created, so it is not called refused and is not sent again", () => {
+  const flow = settled();
+  const stopped = postStep(flow, { GH_STUB_REVIEW_502: "1" });
+  assert.equal(stopped.status, 1);
+  const first = stopped.stderr.split("\n")[0];
+  assert.match(first, /may be on the pull request; look there before reviewing again: .*HTTP 502/);
+  assert.doesNotMatch(first, /nothing was posted|refused/);
+  assert.equal(flow.record().post.id, null);
+  const again = postStep(flow);
+  assert.equal(again.status, 2);
+  assert.match(again.stderr.split("\n")[0], /may be on the pull request/);
+  assert.equal(flow.reviewPosts().length, 1);
+});
+
+test("running the report again once posting was chosen leaves the posted review's record alone", () => {
+  const staged = stagePull();
+  const panel = toPanel(staged, "7", "correctness");
+  const history = { severity: "minor", scope: "history", file: null, line: null, title: "a commit message says nothing", detail: "its subject is wip", fix: null };
+  answer(panel, staged.head, { correctness: [history], adversary: [], codex: [] });
+  arriveAll(panel);
+  const dir = reviewDir(panel);
+  const offered = follow(staged, follow(staged, follow(staged, panel)));
+  const record = () => JSON.parse(fs.readFileSync(path.join(dir, "record.json"), "utf8"));
+  const choice = review(staged, "choose", ["--review", dir, "--answered", "--findings", "all", "--action", "post"]);
+  assert.equal(choice.status, 0, choice.stderr);
+  assert.ok(offered.json.questions);
+  assert.equal(review(staged, "report", ["--review", dir]).status, 2, "the report was rewritten over a choice to post");
+  assert.equal(review(staged, "post", ["--review", dir]).status, 0);
+  const before = record();
+  assert.equal(before.post.id, 4242);
+  const rerun = review(staged, "report", ["--review", dir]);
+  assert.equal(rerun.status, 2);
+  assert.match(rerun.stderr, /the report is written once/);
+  assert.deepEqual(record(), before, "the record of the posted review changed");
+});
 
 test("a pull request that moved before the choice stops before any fixer runs, and choosing nothing changes nothing", () => {
   const staged = stagePull();

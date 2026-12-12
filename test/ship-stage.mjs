@@ -293,8 +293,6 @@ for (let index = 4; index < argv.length; index += 1) {
     fields[key] = argv[index - 1] === "-F" && value.startsWith("@") ? fs.readFileSync(value.slice(1), "utf8") : value;
   } else if (argv[index] === "-H") index += 1;
 }
-// GH_STUB_USER_403: a GitHub App or Actions token, which is refused the user.
-if (method === "GET" && endpoint === "user" && process.env.GH_STUB_USER_403) die("gh: Resource not accessible by integration (HTTP 403)");
 if (method === "GET" && endpoint === "user") print({ login: "stub" });
 
 const state = load();
@@ -342,13 +340,15 @@ if (method === "GET" && endpoint === "repos/{owner}/{repo}/pulls") {
 } else if (method === "POST" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)\\/reviews$/.exec(endpoint))) {
   // A review: its whole body, read from --input, is kept beside the state file as
   // <state>.review.json for a test to inspect. GH_STUB_REVIEW_422 refuses it as
-  // GitHub does a comment it cannot place, and nothing is kept.
+  // GitHub does a comment it cannot place, and nothing is kept. GH_STUB_REVIEW_502
+  // answers as a gateway does, with no word on whether the review was created.
   const pull = byNumber(match[1]);
   if (!input) die("gh stub: a review needs --input");
   if (process.env.GH_STUB_REVIEW_422) {
     process.stdout.write(JSON.stringify({ message: "Unprocessable Entity", errors: ["Pull request review thread line must be part of the diff"] }) + "\\n");
     die("gh: Unprocessable Entity (HTTP 422)");
   }
+  if (process.env.GH_STUB_REVIEW_502) die("gh: Bad Gateway (HTTP 502)");
   fs.copyFileSync(input, statePath + ".review.json");
   print({ id: 4242, html_url: pull.url + "#pullrequestreview-4242", state: "COMMENTED" });
 } else if (method === "PUT" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)\\/merge$/.exec(endpoint))) {
