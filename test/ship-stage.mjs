@@ -297,13 +297,18 @@ if (method === "GET" && endpoint === "user") print({ login: "stub" });
 
 const state = load();
 const byNumber = (number) => state.pulls.find((pull) => String(pull.number) === String(number)) ?? die("gh stub: Not Found (HTTP 404)");
-const headOf = (pull) => git("rev-parse", "refs/heads/" + pull.branch);
+// A pull request from a fork has its head in the bare repository headGit names.
+// A deleted branch has no head here, where GitHub would keep the last one it had.
+const headOf = (pull) => {
+  try { return execFileSync("git", ["-C", pull.headGit ?? origin, "rev-parse", "--verify", "--quiet", "refs/heads/" + pull.branch], { encoding: "utf8" }).trim(); } catch { return null; }
+};
 const rest = (pull) => ({
   number: pull.number, html_url: pull.url, title: pull.title, body: pull.body,
   // A test may mark a pull request MERGED by hand, with no time recorded.
   state: pull.state === "OPEN" ? "open" : "closed",
   merged_at: pull.mergedAt ?? (pull.state === "MERGED" ? "2026-01-01T00:00:00Z" : null), merge_commit_sha: pull.mergeCommit ?? null,
-  // A test names a fork with headRepo, or a deleted one with null.
+  // A test names a fork with headRepo and headGit, or a deleted one with headRepo null, and says whether
+  // the fork allows edits from maintainers with maintainerCanModify.
   head: { ref: pull.branch, sha: headOf(pull), repo: pull.headRepo === null ? null : { full_name: pull.headRepo ?? process.env.GH_REPO } },
   base: { ref: pull.base, repo: { full_name: process.env.GH_REPO } },
   user: { login: pull.author ?? "author" },

@@ -16,6 +16,13 @@
 // the review's own `fix` holds the `mode` the fixes landed in, the fix `site`,
 // the private `reference` that keeps every fix commit, the `selected` numbers,
 // and `ended`: null while it runs, then `{ state: "landed" | "stopped", reason }`.
+//
+// A pull request's review gains `post` once the person chose what to do: the
+// `action` (`push`, `post`), the `selected` numbers, and for a posted review its
+// `id`, `url` and `type`. A chosen push gains `push`: the head `repository` and
+// `branch` as GitHub reported them at push time, the `expected` head the branch
+// must be at, the `commit` pushed, and the `result`, `{ state, reason }`, with
+// `state` one of `not-attempted`, `pending`, `pushed`, `moved` and `refused`.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -27,7 +34,8 @@ export const recordPath = (dir) => path.join(dir, RECORD_FILE);
 /**
  * `target` is `{ kind: "branch", branch }` or `{ kind: "pull-request", number,
  * url, headRepository, headBranch, head, baseBranch }`, the head repository as
- * GitHub reported it, null for a deleted fork. `fix` is null until a fix is made.
+ * GitHub reported it, null for a deleted fork. `fix` is null until a fix is
+ * made, and `push` until a push is chosen.
  */
 export function buildRecord({ id, dir, reviewedCommit, base, target, inPlace, lenses, readers, intent, diff, findings, createdAt }) {
   return {
@@ -44,7 +52,8 @@ export function buildRecord({ id, dir, reviewedCommit, base, target, inPlace, le
     intent,
     diff,
     findings: findings.map((finding, index) => ({ number: index + 1, ...finding })),
-    fix: null
+    fix: null,
+    push: null
   };
 }
 

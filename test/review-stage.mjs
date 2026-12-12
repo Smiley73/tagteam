@@ -28,8 +28,12 @@ export function stageBranch({ message = "Add sub\n\nSubtraction, for the till." 
 
 // The same repository with pull request 7 on its origin: a commit made in a
 // second clone, on `feature` and on `refs/pull/7/head`, so that this checkout
-// has neither the branch nor the commit. The checkout stays on main.
-export function stagePull({ body = "Adds subtraction.", headRepo } = {}) {
+// has neither the branch nor the commit. The checkout stays on main. With `fork`,
+// the pull request is from another repository, a bare one beside origin that holds
+// the commit on the branch `fork.branch` and whose pull request says whether it
+// allows edits from maintainers; origin then holds the commit only under
+// `refs/pull/7/head`.
+export function stagePull({ body = "Adds subtraction.", headRepo, fork = null } = {}) {
   const staged = stageBranch();
   git(staged.repo, "checkout", "main");
   git(staged.repo, "branch", "-D", "feature");
@@ -41,9 +45,18 @@ export function stagePull({ body = "Adds subtraction.", headRepo } = {}) {
   git(clone, "checkout", "-q", "-b", "feature");
   fs.writeFileSync(path.join(clone, "app.js"), SUB);
   git(clone, "commit", "-qam", "Add sub");
-  git(clone, "push", "-q", "origin", "feature", "feature:refs/pull/7/head");
   const pull = { number: 7, branch: "feature", base: "main", title: "Add sub", body, state: "OPEN", url: "https://example.invalid/pull/7" };
-  write(staged.env.GH_STUB_STATE, { pulls: [{ ...pull, ...(headRepo === undefined ? {} : { headRepo }) }] });
+  if (fork) {
+    const bare = path.join(staged.dir, "fork.git");
+    spawnSync("git", ["clone", "-q", "--bare", path.join(staged.dir, "origin.git"), bare]);
+    git(clone, "push", "-q", "origin", "feature:refs/pull/7/head");
+    git(clone, "push", "-q", bare, `feature:refs/heads/${fork.branch}`);
+    Object.assign(pull, { branch: fork.branch, headRepo: "stranger/fork", headGit: bare, maintainerCanModify: fork.maintainerCanModify ?? true });
+  } else {
+    git(clone, "push", "-q", "origin", "feature", "feature:refs/pull/7/head");
+    if (headRepo !== undefined) pull.headRepo = headRepo;
+  }
+  write(staged.env.GH_STUB_STATE, { pulls: [pull] });
   return { ...staged, head: git(clone, "rev-parse", "HEAD") };
 }
 

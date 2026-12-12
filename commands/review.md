@@ -12,11 +12,11 @@ or one pull request of this repository against its own base, with the lenses the
 person picks, Codex when the configuration uses it, and the adversary. It needs no
 plan or spec. It ends at a short report and a record under `.tagteam/reviews/`,
 and it then offers to fix what the report found. For a pull request the offer is
-to post the findings as one review on GitHub. It changes the checkout, the branch
-or any file only for fixes the person chose, and only through the driver: you
-never commit, reset, edit, push or post anything yourself, and you never call
-`gh` or git to do so. It sends nothing to GitHub until the person chooses to post
-a pull request's findings. One review runs at a time in a repository: starting
+to push the fixes to its branch or to post the findings as one review on GitHub.
+It changes the checkout, the branch or any file only for fixes the person chose,
+and only through the driver: you never commit, reset, edit, push or post
+anything yourself, and you never call `gh` or git to do so. It sends nothing to
+GitHub until the person chooses to push or post a pull request's findings. One review runs at a time in a repository: starting
 one removes the throwaway worktree an unfinished review left behind.
 
 You are the orchestrator. `$P/scripts/review.mjs` sequences every step and prints
@@ -87,16 +87,21 @@ an `ask` or no `next`.
   finished, end your turn and do the same on each one's finished notice.
 - **`report`**: print it exactly as given, with nothing before or after it, then
   run its `next`.
-- **`ask` with `questions`**: the fix offer for a branch, or the offer to post a
-  pull request's findings. Ask both questions in one `AskUserQuestion` call, the
+- **`ask` with `questions`**: the fix offer for a branch, or the offer to push or
+  post a pull request's findings. Ask both questions in one `AskUserQuestion` call, the
   text as given, each with its `options`. Free text under *Other* on the findings
   question is numbers from the report: write it exactly as typed to `typedFile`
   with `Write` and run `answers.answered` with ` --findings typed`; otherwise run
   it with ` --findings ` and the `code` picked. Add ` --mode ` and the `code`
   picked on the second question, or ` --action ` and its `code` when its header is
   "Action". Never put what the person typed on a command line. When the driver
-  asks again, ask again. Picking to post is the person's go-ahead: ask nothing
-  after it, and do not ask them to confirm.
+  asks again, ask again. Picking to push or to post is the person's go-ahead: ask
+  nothing after it, and do not ask them to confirm.
+- **`ask` with one question, header "Action"**: a push that cannot be made, or
+  that the remote refused, with the review offered in its place. Relay the `say`
+  lines first, as given, then ask the question as given and run `answers.answered`
+  with ` --action ` and the `code` picked. This is the only question asked after
+  the person chose to push, and it is asked once.
 - **Fixing**: the driver sends one fixer at a time, as a `dispatch` and `set`
   like any other, commits what each one changed itself, and prints the steps
   that follow in `next`. Relay each `say` line as given, run each `next`, and
@@ -107,6 +112,15 @@ an `ask` or no `next`.
   that, and nothing else, when the person has put it right and asks to fix again.
   The last step prints the outcome, one line per finding and where the fixes
   are: print it exactly as given and stop.
+- **Pushing**: for a pull request chosen to push, the steps after the fixes end
+  in `push`, which checks the pull request is open and its branch is still at the
+  reviewed head, and sends exactly the fix commits to it as an ordinary push,
+  never a forced one. It prints one line per finding, the pull request's address,
+  the branch's new head and where the fix commits are. Run it like any `next`,
+  relay it as given, and never run it a second time. A stop there says the pull
+  request moved, or is no longer open, and that nothing was pushed: relay it and
+  do nothing about it. A push that is refused is not a stop: it comes as the
+  question above.
 - **Posting**: for a pull request the steps after the fixes end in `post`, which
   checks the pull request is still at the reviewed head, sends one review and
   prints its address and type, one line per finding saying where it went, and

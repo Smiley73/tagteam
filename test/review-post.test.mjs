@@ -217,7 +217,7 @@ test("a pull request that is not checked out is fixed in a worktree and posted a
   const { staged } = flow;
   // The offer asked both questions, and nothing was fixed or sent before the answer.
   assert.deepEqual(flow.offered.json.questions.map((entry) => entry.header), ["Findings", "Action"]);
-  assert.deepEqual(flow.offered.json.questions[1].options.map((option) => option.code), ["post", "none"]);
+  assert.deepEqual(flow.offered.json.questions[1].options.map((option) => option.code), ["push", "post", "none"]);
   assert.match(flow.offered.json.questions[0].question, /go-ahead/);
   assert.equal(flow.before.status, where(staged.repo).status);
   assert.equal(flow.reviewPosts().length, 0);
