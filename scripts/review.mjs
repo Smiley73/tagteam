@@ -722,6 +722,11 @@ const DECLINED = new Set(["wont-fix", "goal-conflict", "failed"]);
 const FIX_REPORT_SCHEMA = path.join(PLUGIN, "schemas", "fix-report.schema.json");
 const RECHECK_SCHEMA = path.join(PLUGIN, "schemas", "recheck.schema.json");
 const DONT_EDIT = "Do not edit files, commit or switch branches in this checkout until the fixes finish. A change made while a fixer runs lands in that finding's commit, and nothing can tell it apart.";
+// A fixer is not handed a stranger's code to run either: the verify commands
+// would run its own scripts and tests on this machine, and nobody was asked. The
+// first is what the fixer is told in their place, the second what the person is.
+const RUN_NONE = "Verify commands: none. The code in this worktree comes from another repository, through a pull request, and the person reviewing it was not asked to have it run on this machine. Run none of it: no test, no script, no build, and no install of what it depends on. Read it and edit it only.";
+const NOT_RUN = "This pull request's code comes from another repository, so each fixer is told to run none of it and is handed no verify command. A fix is checked by its re-check alone.";
 
 const branchOf = (ref) => ref.replace(/^refs\/heads\//, "");
 const raisedBy = (finding) => finding.readers ?? [finding.lens];
@@ -1061,7 +1066,7 @@ export async function beginFixes(options, { site, mode, numbers }) {
     record.fix = { mode, site, reference: run.fix.reference, selected: findings.map((finding) => finding.number), ended: null };
     for (const finding of findings) record.findings.find((entry) => entry.id === finding.id).result = { state: "chosen" };
   });
-  await guarded(run, dir, () => sendFixer(run, dir, config, site.dir === run.repo ? [DONT_EDIT] : []));
+  await guarded(run, dir, () => sendFixer(run, dir, config, [...(site.dir === run.repo ? [DONT_EDIT] : []), ...(run.foreignHead ? [NOT_RUN] : [])]));
 }
 
 const fixContext = (run, config, site) => ({ repo: run.repo, config, worktree: site.dir, codexRoot: path.join(run.repo, ".tagteam") });
@@ -1081,7 +1086,7 @@ async function sendFixer(run, dir, config, say) {
   const inPlace = site.dir === run.repo;
   const dispatch = fixerDispatch(fixContext(run, config, site), {
     label: `finding ${number} of ${reviewLabel(run)}`, specPath: intent, goalPath: intent, findings: path.join(place, "findings.json"),
-    report: path.join(place, "report.json"), verify: verifyCommandsLine(config, new Map(), "change"),
+    report: path.join(place, "report.json"), verify: run.foreignHead ? RUN_NONE : verifyCommandsLine(config, new Map(), "change"),
     notes: [`There is no spec or plan behind this review: the two lines above both name the statement of what the change is for.${inPlace
       ? " The worktree is the person's own checkout, not a copy, so the instruction not to touch the primary checkout does not apply to it, and your report is written under its ignored .tagteam/reviews/ folder rather than outside the checkout. Everything else you change is committed for you: never commit anything yourself."
       : ""}`]

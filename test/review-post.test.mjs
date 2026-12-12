@@ -358,3 +358,27 @@ test("a pull request that moved before the choice stops before any fixer runs, a
   assert.equal(restCalls(staged.env).filter((call) => call.method === "POST").length, 0);
   assert.ok(offered.json.questions);
 });
+
+test("a pull request from another repository is fixed with none of its code run: its fixer is handed no verify command, and that is said", () => {
+  // Reviewed and chosen to post, up to the first fixer: what it was sent and what the person was told.
+  const chosen = (headRepo) => {
+    const staged = stagePull({ headRepo });
+    const panel = toPanel(staged, "7", "correctness");
+    answer(panel, staged.head, { correctness: [finds(1)], adversary: [], codex: [] });
+    arriveAll(panel);
+    follow(staged, follow(staged, follow(staged, panel)));
+    const choice = review(staged, "choose", ["--review", reviewDir(panel), "--answered", "--findings", "all", "--action", "post"]);
+    assert.equal(choice.status, 0, choice.stderr);
+    return { prompt: choice.json.dispatch[0].prompt, said: choice.json.say.join("\n") };
+  };
+
+  const fork = chosen("stranger/fork");
+  assert.match(fork.prompt, /^Verify commands: none\. .* Run none of it: no test, no script, no build, and no install of what it depends on\./m);
+  assert.ok(!fork.prompt.includes("process.exit(0)"), "the fixer of a stranger's code was handed a verify command");
+  assert.match(fork.said, /each fixer is told to run none of it and is handed no verify command/);
+
+  const own = chosen(undefined);
+  assert.match(own.prompt, /^Verify commands \(/m);
+  assert.ok(own.prompt.includes("process.exit(0)"), "the fixer of this repository's pull request lost its verify command");
+  assert.doesNotMatch(own.said, /run none of it/);
+});
