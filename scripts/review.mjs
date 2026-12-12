@@ -161,7 +161,7 @@ function checkoutState(repo) {
   return {
     head: head.stdout.trim(),
     branch: branch.status === 0 ? branch.stdout.trim() : null,
-    status: primaryStatus(git(repo, ["status", "--porcelain", "-z"]).stdout)
+    status: dirtOf(repo)
   };
 }
 
