@@ -144,7 +144,7 @@ repository, with the lenses you choose. It needs no plan. The adversary, and Cod
 on, read every review as well. It asks what the change is for when the pull request or the
 commits say too little, and which lenses to use when you name none. It ends at a short
 report and a record under `.tagteam/reviews/`. It sends nothing to GitHub unless you choose
-to post a pull request's findings, below. A pull request that is not the clean commit you
+to push fixes to a pull request or post its findings, below. A pull request that is not the clean commit you
 have checked out is read from a throwaway worktree outside the repository. Run one review
 at a time in a repository.
 

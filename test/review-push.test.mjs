@@ -67,6 +67,23 @@ const refs = (bare) => git(bare, "for-each-ref", "--format=%(refname) %(objectna
 const without = (listing, ref) => listing.split("\n").filter((line) => !line.startsWith(`${ref} `)).join("\n");
 const reviewPosts = (flow) => restCalls(flow.staged.env).filter((call) => call.method === "POST" && call.endpoint.endsWith("/reviews"));
 const hook = (bare, name, script) => fs.writeFileSync(path.join(bare, "hooks", name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+// A `git` ahead of the real one on PATH for one step, as the environment to run it in. `onPush`
+// is shell that runs where the push would, with $REAL the real git; when it does not exit, the
+// real push follows. `dark` makes the branch unreadable once the push was called.
+function gitWrapper(flow, name, { onPush = "", dark = false }) {
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  const bin = path.join(flow.staged.dir, `wrap-${name}`);
+  fs.mkdirSync(bin);
+  const mark = path.join(bin, "pushed");
+  fs.writeFileSync(path.join(bin, "git"), [
+    "#!/bin/sh", `REAL=${JSON.stringify(real)}`, 'case "$3" in',
+    `  push) touch "${mark}"`, `    ${onPush}`, "    ;;",
+    `  ls-remote) if [ -e "${mark}" ] && [ ${dark ? 1 : 0} = 1 ]; then echo "fatal: unable to access 'origin': Could not resolve host" >&2; exit 128; fi ;;`,
+    "esac", 'exec "$REAL" "$@"', ""
+  ].join("\n"), { mode: 0o755 });
+  return { PATH: `${bin}:${flow.staged.env.PATH}` };
+}
+const HANG_UP = 'echo "fatal: the remote end hung up unexpectedly" >&2; exit 128';
 const moveBranch = (flow, branch, oid) => git(path.join(flow.staged.dir, "clone"), "push", "-q", "--force", "origin", `${oid}:refs/heads/${branch}`);
 
 test("with the branch still at the reviewed head, the two fix commits are pushed on top of it and nothing else on origin changes", () => {
@@ -179,6 +196,67 @@ test("the lease refuses a branch that is not at the reviewed head even when the 
   assert.equal(git(flow.origin, "rev-parse", "refs/heads/feature"), tip);
 });
 
+for (const [what, dark] of [["reads the branch again", false], ["cannot read the branch again", true]]) {
+  test(`a branch rewound after the check is refused by the lease and stops the push as moved when the step ${what}`, () => {
+    const flow = reviewed();
+    fixAndCheck(flow, flow.choose("push"));
+    const { head } = flow.staged;
+    const parent = git(flow.origin, "rev-parse", `${head}^`);
+    const env = gitWrapper(flow, `rewind-${dark}`, { onPush: `"$REAL" -C "${flow.origin}" update-ref refs/heads/feature "${parent}"`, dark });
+    const stopped = pushStep(flow, env);
+    assert.equal(stopped.status, 1);
+    const lead = "The branch changed while the push was sent, and git refused it. Pull request #7 moved since the review: ";
+    const first = stopped.stderr.split("\n")[0];
+    assert.ok(first.startsWith(lead), first);
+    if (dark) {
+      assert.match(first, new RegExp(`'s feature was at ${head.slice(0, 12)} and is somewhere else now\\. It could not be read again: .*Could not resolve host\\. Nothing was pushed\\.`));
+      assert.doesNotMatch(first, /gone/);
+      assert.match(flow.record().push.result.reason, /could not be read again/);
+    } else {
+      assert.match(first, new RegExp(`'s feature was at ${head.slice(0, 12)} and is at ${parent.slice(0, 12)} now\\. Nothing was pushed\\.`));
+    }
+    assert.equal(git(flow.origin, "rev-parse", "refs/heads/feature"), parent, "the fixes were pushed over a rewound branch");
+    assert.equal(flow.record().push.result.state, "moved");
+    assert.equal(flow.run().push.state, "moved");
+    assert.equal(stopped.json, null, "a review was offered for a branch that moved");
+  });
+}
+
+test("a push that ended without an answer is settled from the branch: pushed when it holds the fixes, refused when it does not, and left pending when that cannot be told", () => {
+  const landed = reviewed();
+  fixAndCheck(landed, landed.choose("push"));
+  const tip = landed.run().fix.tip;
+  const done = pushStep(landed, gitWrapper(landed, "landed", { onPush: `"$REAL" "$@" >/dev/null 2>&1; ${HANG_UP}` }));
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(git(landed.origin, "rev-parse", "refs/heads/feature"), tip);
+  assert.match(done.json.say.join("\n"), /Pushed 2 fix commits/);
+  assert.equal(done.json.questions, undefined, "a review was offered for a push that landed");
+  assert.equal(landed.record().push.result.state, "pushed");
+  assert.equal(landed.run().push.state, "pushed");
+
+  const lost = reviewed();
+  fixAndCheck(lost, lost.choose("push"));
+  const lostBefore = refs(lost.origin);
+  const refused = pushStep(lost, gitWrapper(lost, "lost", { onPush: HANG_UP }));
+  assert.equal(refused.status, 0, refused.stderr);
+  assert.match(refused.json.say[0], /The fixes were not pushed to pull request #7's branch: .*hung up unexpectedly/);
+  assert.deepEqual(refused.json.questions.map((entry) => entry.options.map((option) => option.code)), [["post", "none"]]);
+  assert.equal(refs(lost.origin), lostBefore);
+  assert.equal(lost.record().push.result.state, "refused");
+
+  const unknown = reviewed();
+  fixAndCheck(unknown, unknown.choose("push"));
+  const stopped = pushStep(unknown, gitWrapper(unknown, "unknown", { onPush: `"$REAL" "$@" >/dev/null 2>&1; ${HANG_UP}`, dark: true }));
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stderr.split("\n")[0], /The push ended without an answer, so .*'s feature may hold the fixes: look there before reviewing again\. Git said: .*hung up unexpectedly\. Nothing more was done\./);
+  assert.equal(stopped.json, null, "a review was offered for a push that may have landed");
+  assert.equal(unknown.record().push.result.state, "pending");
+  assert.equal(unknown.run().push.state, "pushing");
+  const again = pushStep(unknown);
+  assert.equal(again.status, 2);
+  assert.match(again.stderr, /did not finish, so the branch may have been updated/);
+});
+
 test("a fork's branch named main takes the fixes when maintainers may edit, and origin's main is untouched", () => {
   const flow = reviewed({ fork: { branch: "main", maintainerCanModify: true } });
   // No push on the fork, but on this repository, which is what a maintainer's edit needs.
@@ -245,6 +323,23 @@ test("a fork that cannot be pushed to gets the cannot-push line and the review o
   assert.deepEqual({ ...where(declined.staged.repo), refs: git(declined.staged.repo, "for-each-ref") }, state);
   assert.equal(restCalls(declined.staged.env).filter((call) => call.method === "POST").length, 0);
   assert.equal(review(declined.staged, "instead", ["--review", declined.dir, "--answered", "--action", "post"]).status, 2, "an answered offer was taken twice");
+});
+
+test("accepting the review offered in place of a push fixes nothing when the pull request moved while the question waited", () => {
+  const flow = reviewed({ fork: { branch: "feature", maintainerCanModify: false } });
+  write(flow.staged.env.GH_STUB_API, { [`repos/${FORK}`]: { body: { permissions: { push: false }, clone_url: flow.fork } } });
+  assert.match(flow.choose("push").json.say[0], /cannot be pushed to/);
+  const clone = path.join(flow.staged.dir, "clone");
+  fs.writeFileSync(path.join(clone, "app.js"), `${SUB}// later\n`);
+  git(clone, "commit", "-qam", "Later");
+  git(clone, "push", "-q", flow.fork, "feature");
+  const later = git(clone, "rev-parse", "HEAD");
+  const accepted = review(flow.staged, "instead", ["--review", flow.dir, "--answered", "--action", "post"]);
+  assert.equal(accepted.status, 1);
+  assert.equal(accepted.json, null, "fixers were sent for a pull request that moved");
+  assert.match(accepted.stderr.split("\n")[0], new RegExp(`^Pull request #7 moved: it was reviewed at ${flow.staged.head.slice(0, 12)} and is at ${later.slice(0, 12)} now\\. Review it again\\. Nothing was fixed and nothing was posted\\.$`));
+  assert.equal(flow.run().fix, undefined);
+  assert.equal(restCalls(flow.staged.env).filter((call) => call.method === "POST").length, 0);
 });
 
 test("a push the remote refuses with a hook is reported with the hook's text and offered as a review, not as moved", () => {
@@ -343,6 +438,8 @@ test("a push is predicted impossible only when GitHub says so, and an answer tha
   assert.equal(can({}, pull()), null);
   assert.equal(can({}, pull({ head: { ref: "x", repo: null } })), false);
   assert.equal(can({}, pull({ head: { ref: "x", repo: { full_name: "../../user" } } })), false);
+  const managed = { head: { ref: "x", repo: { full_name: "octo_ent/fork" } } };
+  assert.equal(can({ "repos/octo_ent/fork": { permissions: { push: true } } }, pull(managed)), true, "an owner login with an underscore was refused");
 });
 
 test("a fork is pushed to by the address GitHub gives, ssh when origin is ssh, and a pull request from this repository by origin's name", () => {
@@ -355,6 +452,21 @@ test("a fork is pushed to by the address GitHub gives, ssh when origin is ssh, a
   assert.equal(pushRemote(hub, staged.repo, json).remote, "git@github.com:stranger/fork.git");
   git(staged.repo, "remote", "set-url", "origin", "ssh://git@github.com/o/r.git");
   assert.equal(pushRemote(hub, staged.repo, json).remote, "git@github.com:stranger/fork.git");
+  assert.equal(pushRemote(hub, staged.repo, { ...json, head: { ref: "x", repo: { full_name: "octo_ent/fork" } } }).remote, "git@github.com:stranger/fork.git");
   assert.match(pushRemote({ read: () => ({ body: { clone_url: "--upload-pack=x" } }) }, staged.repo, json).problem, /no address/);
   assert.match(pushRemote(hub, staged.repo, { ...json, head: { ref: "x", repo: { full_name: "a/b c" } } }).problem, /is not one tagteam pushes to/);
+});
+
+test("a pull request from this repository is not pushed to an origin that pushes to another GitHub repository", () => {
+  const staged = stagePull();
+  const json = { head: { ref: "x", repo: { full_name: "o/r" } }, base: { repo: { full_name: "o/r" } } };
+  const hub = { read: () => ({ body: {} }) };
+  assert.deepEqual(pushRemote(hub, staged.repo, json), { remote: "origin", cross: false }, "a local path names no repository to hold against it");
+  git(staged.repo, "remote", "set-url", "origin", "git@github.com:O/R.git");
+  assert.deepEqual(pushRemote(hub, staged.repo, json), { remote: "origin", cross: false });
+  git(staged.repo, "remote", "set-url", "origin", "https://github.com/elsewhere/r.git");
+  assert.match(pushRemote(hub, staged.repo, json).problem, /^origin pushes to elsewhere\/r, and the pull request's branch is on o\/r$/);
+  git(staged.repo, "remote", "set-url", "origin", "git@github.com:o/r.git");
+  git(staged.repo, "remote", "set-url", "--push", "origin", "https://github.com/elsewhere/r.git");
+  assert.match(pushRemote(hub, staged.repo, json).problem, /^origin pushes to elsewhere\/r/);
 });

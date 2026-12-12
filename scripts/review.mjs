@@ -1082,7 +1082,12 @@ async function instead(options) {
   }
   const record = readRecord(dir);
   const findings = record.findings.filter((finding) => record.post.selected.includes(finding.number));
-  if (!fixed) return startAction(options, run, dir, config, "post", findings);
+  if (!fixed) {
+    // The pull request may have moved while the question waited, as it may before choosing.
+    const seen = pullMoved(run);
+    if (seen.moved) throw new Stop(`${movedLine(run, seen.moved)} Nothing was fixed and nothing was posted.`);
+    return startAction(options, run, dir, config, "post", findings);
+  }
   updateRecord(dir, (entry) => { entry.post.action = "post"; });
   emit({ say: ["Posting the findings as a review instead."], next: nextCommand("post", dir) });
 }
@@ -1565,22 +1570,35 @@ async function push(options) {
 
   const there = remoteHead(run.repo, dest.remote, target.branch);
   if (there.error) return refusePush(run, dir, setPush, `${label} could not be read: ${there.error}`);
-  const movedStop = (oid, lead = "") => {
-    const now = oid ? `at ${short(oid)}` : "gone";
-    setPush({ state: "moved", reason: `the branch is ${now}` });
+  // `unread` is why the branch could not be read again, when it could not: it is known
+  // to have moved and not to be gone.
+  const movedStop = (oid, lead = "", unread = null) => {
+    const now = unread ? "somewhere else" : oid ? `at ${short(oid)}` : "gone";
+    setPush({ state: "moved", reason: unread ? `the branch moved and could not be read again: ${unread}` : `the branch is ${now}` });
     run.push = { state: "moved" };
     saveRun(dir, run);
-    stopPush(run, dir, `${lead}Pull request #${run.target.number} moved since the review: ${label} was at ${short(run.reviewedCommit)} and is ${now} now. Nothing was pushed.`);
+    stopPush(run, dir, `${lead}Pull request #${run.target.number} moved since the review: ${label} was at ${short(run.reviewedCommit)} and is ${now} now.${unread ? ` It could not be read again: ${unread}.` : ""} Nothing was pushed.`);
   };
   if (there.oid !== run.reviewedCommit) movedStop(there.oid);
 
   setPush({ state: "pending" });
   run.push = { state: "pushing" };
   saveRun(dir, run);
-  const sent = pushLeased(run.repo, { remote: dest.remote, branch: target.branch, expected: run.reviewedCommit, oid: tip });
+  let sent = pushLeased(run.repo, { remote: dest.remote, branch: target.branch, expected: run.reviewedCommit, oid: tip });
   if (sent.state === "moved") {
     const now = remoteHead(run.repo, dest.remote, target.branch);
-    return movedStop(now.error ? null : now.oid, "The branch changed while the push was sent, and git refused it. ");
+    return movedStop(now.oid, "The branch changed while the push was sent, and git refused it. ", now.error);
+  }
+  if (sent.state === "unsettled") {
+    // Git failed with no answer for the branch, which a dropped connection does after the
+    // remote took the push as well as before it: only the branch says which.
+    const now = remoteHead(run.repo, dest.remote, target.branch);
+    if (!now.error && now.oid === tip) sent = { state: "pushed" };
+    else if (!now.error && now.oid === run.reviewedCommit) sent = { state: "refused", reason: sent.reason };
+    else {
+      // The record stays pending and the run "pushing", and no review is offered in its place.
+      stopPush(run, dir, `The push ended without an answer, so ${label} may hold the fixes: look there before reviewing again. Git said: ${sent.reason.split("\n").join("; ")}. Nothing more was done.`);
+    }
   }
   if (sent.state === "refused") return refusePush(run, dir, setPush, sent.reason);
 

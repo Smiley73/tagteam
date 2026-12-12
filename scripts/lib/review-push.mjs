@@ -3,8 +3,9 @@
 // branch is. Every git argument is an argv element and never goes through a
 // shell, because the branch name is the fork author's text.
 import { spawnSync } from "node:child_process";
+import { parseRemote } from "./github.mjs";
 
-const PLAIN_SLUG = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
+const PLAIN_SLUG = /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+$/;
 const SCP_LIKE = /^(?:[^@/:\s]+@)?[^/:\s]+:(?!\/)/;
 
 function git(cwd, args) {
@@ -19,7 +20,7 @@ const firstLine = (text) => String(text ?? "").trim().split("\n")[0];
 export function branchProblem(repo, name) {
   if (typeof name !== "string" || name === "" || name.startsWith("-")) return `${JSON.stringify(name)} is not a branch name`;
   const checked = git(repo, ["check-ref-format", "--branch", name]);
-  if (checked.status !== 0 || checked.stdout.trim() !== name || git(repo, ["check-ref-format", `refs/heads/${name}`]).status !== 0) {
+  if (checked.status !== 0 || checked.stdout.trim() !== name) {
     return `${JSON.stringify(name)} is not a branch name git accepts`;
   }
   return null;
@@ -47,15 +48,25 @@ export function pushPrediction(hub, json) {
   return { can: null };
 }
 
+// The GitHub repository some push address of origin names when it is not `full`, or
+// null. An address that names none, a local path for one, is not held against it.
+function originElsewhere(repo, full) {
+  const addresses = git(repo, ["remote", "get-url", "--push", "--all", "origin"]).stdout.split("\n").filter(Boolean);
+  return addresses.map(parseRemote).find((named) => named !== null && named.toLowerCase() !== full.toLowerCase()) ?? null;
+}
+
 /**
  * Where to push: `origin` by name when the pull request is from this
- * repository, so its tracking ref follows, and otherwise the head repository's
- * address, ssh when origin's is ssh or scp-like.
+ * repository and origin pushes there, so its tracking ref follows, and otherwise
+ * the head repository's address, ssh when origin's is ssh or scp-like.
  */
 export function pushRemote(hub, repo, json) {
   const full = String(json.head.repo.full_name);
   if (!PLAIN_SLUG.test(full)) return { problem: `its head repository's name, ${JSON.stringify(full)}, is not one tagteam pushes to` };
-  if (full.toLowerCase() === String(json.base?.repo?.full_name).toLowerCase()) return { remote: "origin", cross: false };
+  if (full.toLowerCase() === String(json.base?.repo?.full_name).toLowerCase()) {
+    const elsewhere = originElsewhere(repo, full);
+    return elsewhere ? { problem: `origin pushes to ${elsewhere}, and the pull request's branch is on ${full}` } : { remote: "origin", cross: false };
+  }
   const read = hub.read(`repos/${full}`);
   if (read.error) return { problem: `${full} could not be read: ${read.error}` };
   const origin = git(repo, ["remote", "get-url", "origin"]).stdout.trim();
@@ -89,7 +100,9 @@ export function remoteHead(repo, remote, branch) {
 /**
  * Push `oid` to `branch` on `remote` only if the branch is at `expected` there:
  * `{ state: "pushed" }`, `{ state: "moved" }` when the branch was anywhere else,
- * or `{ state: "refused", reason }` with the remote's own words.
+ * `{ state: "refused", reason }` with the remote's own words when the remote
+ * answered no, or `{ state: "unsettled", reason }` when git failed without an
+ * answer for the branch, which may be after the remote took the push.
  *
  * Two things have to hold inside one push: it is never forced, and it goes
  * through only while the branch is at the reviewed head. A plain push catches
@@ -109,5 +122,5 @@ export function pushLeased(repo, { remote, branch, expected, oid }) {
   const said = pushed.stderr.split("\n").filter((line) => line.trim() !== "" && !/^error: failed to push some refs/.test(line));
   const remoteSaid = said.filter((line) => line.startsWith("remote:")).map((line) => line.replace(/^remote:\s?/, "").trimEnd()).filter((line) => line.trim() !== "");
   const reason = [row?.[2]?.trim(), ...(remoteSaid.length > 0 ? remoteSaid : row ? [] : said.slice(0, 3))].filter(Boolean).join("\n");
-  return { state: "refused", reason: reason || `git push exited ${pushed.status}` };
+  return { state: row ? "refused" : "unsettled", reason: reason || `git push exited ${pushed.status}` };
 }
