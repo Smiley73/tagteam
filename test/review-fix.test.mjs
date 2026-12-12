@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { git, major, write, arriveAll, outputOf, resultOf, signWith } from "./ship-stage.mjs";
-import { REVIEW, answer, follow, review, reviewDir, stageBranch, stagePull, toPanel, where } from "./review-stage.mjs";
+import { REVIEW, answer, follow, review, reviewDir, stageBranch, toPanel, where } from "./review-stage.mjs";
 
 const claim = (title) => ({ ...major("app.js"), severity: "minor", line: 2, title, trustClaim: true });
 const finding = (title, line = 1) => ({ ...major("app.js"), title, line });
@@ -432,7 +432,7 @@ test("a finding raised by several readers is confirmed only when each one says r
   assert.deepEqual([result.state, result.verdict, result.evidence, result.readers], ["not-confirmed", "unresolved", "adversary says so", ["adversary"]]);
 });
 
-test("a fix site that is a detached worktree advances that worktree's HEAD and leaves the checkout alone, and a pull request review ends at the report", () => {
+test("a fix site that is a detached worktree advances that worktree's HEAD and leaves the checkout alone", () => {
   const flow = reported({ correctness: [finding("sum is wrong")] });
   const { staged, reviewed } = flow;
   const tree = path.join(staged.dir, "fix-tree");
@@ -458,15 +458,6 @@ test("a fix site that is a detached worktree advances that worktree's HEAD and l
   assert.deepEqual({ ...where(staged.repo), refs: git(staged.repo, "for-each-ref", "refs/heads") }, before, "the checkout's branch or files changed");
   assert.equal(git(staged.repo, "rev-parse", `refs/tagteam/reviews/${flow.record().id}`), fix);
   assert.deepEqual(flow.record().fix.site, site);
-
-  const pull = stagePull();
-  const panel = toPanel(pull, "7", "correctness");
-  answer(panel, pull.head, { correctness: [finding("sum is wrong")] });
-  arriveAll(panel);
-  const ended = follow(pull, follow(pull, follow(pull, panel)));
-  assert.deepEqual(ended.json.say, ["Fixing a pull request is not available yet."]);
-  assert.equal(ended.json.questions, undefined);
-  assert.equal(ended.json.next, undefined);
 });
 
 test("a trust claim whose fixer changed files and then declined is committed and re-checked, yet stays unresolved whatever the reader says", () => {

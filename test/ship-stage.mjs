@@ -284,8 +284,10 @@ const target = slug && argv[3].startsWith("repos/" + slug + "/") ? "repos/{owner
 const [endpoint, query = ""] = target.split("?");
 const params = new URLSearchParams(query);
 const fields = {};
+let input = null;
 for (let index = 4; index < argv.length; index += 1) {
-  if (argv[index] === "-f" || argv[index] === "-F") {
+  if (argv[index] === "--input") input = argv[++index];
+  else if (argv[index] === "-f" || argv[index] === "-F") {
     const [key, ...rest] = argv[++index].split("=");
     const value = rest.join("=");
     fields[key] = argv[index - 1] === "-F" && value.startsWith("@") ? fs.readFileSync(value.slice(1), "utf8") : value;
@@ -335,6 +337,20 @@ if (method === "GET" && endpoint === "repos/{owner}/{repo}/pulls") {
   if (fields.body !== undefined) pull.body = fields.body;
   save(state);
   print(rest(pull));
+} else if (method === "POST" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)\\/reviews$/.exec(endpoint))) {
+  // A review: its whole body, read from --input, is kept beside the state file as
+  // <state>.review.json for a test to inspect. GH_STUB_REVIEW_422 refuses it as
+  // GitHub does a comment it cannot place, and nothing is kept. GH_STUB_REVIEW_502
+  // answers as a gateway does, with no word on whether the review was created.
+  const pull = byNumber(match[1]);
+  if (!input) die("gh stub: a review needs --input");
+  if (process.env.GH_STUB_REVIEW_422) {
+    process.stdout.write(JSON.stringify({ message: "Unprocessable Entity", errors: ["Pull request review thread line must be part of the diff"] }) + "\\n");
+    die("gh: Unprocessable Entity (HTTP 422)");
+  }
+  if (process.env.GH_STUB_REVIEW_502) die("gh: Bad Gateway (HTTP 502)");
+  fs.copyFileSync(input, statePath + ".review.json");
+  print({ id: 4242, html_url: pull.url + "#pullrequestreview-4242", state: "COMMENTED" });
 } else if (method === "PUT" && (match = /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/(\\d+)\\/merge$/.exec(endpoint))) {
   const pull = byNumber(match[1]);
   if (pull.state !== "OPEN") die("gh stub: Pull Request is not mergeable (HTTP 405)");
