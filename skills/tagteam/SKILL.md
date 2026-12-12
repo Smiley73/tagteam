@@ -222,7 +222,14 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                  are made in, the ref they advance and the commit they start
                  from), sets/, and rounds/1/ laid out as a round, its review
                  diff the reviewed change, then rounds/2/ for the re-check,
-                 its diff the fixes. The folder `.tagteam/reviews/` holds a
+                 its diff the fixes; for a pull request that was posted,
+                 a post slot with the choice made (the findings and the
+                 action) and then the review's id, address and type, the
+                 commit it was pinned to and when, and on each finding
+                 posted its placement (inline with its file and lines, or
+                 in the summary, and whether the fix went as a suggestion,
+                 a diff or a proposed repair); review-payload.json, the
+                 body sent to GitHub. The folder `.tagteam/reviews/` holds a
                  .gitignore of `*`, written with its first record, so records
                  stay ignored without a line in the repository's own
                  .gitignore                                                 ignored
@@ -231,7 +238,9 @@ $W/.reviews/<id>  the worktree a review of a pull request that is not the
                  ship's worktrees ($W is that folder), under a name no plan
                  slug can take; the report removes it, and so does any step
                  that stops after it exists, and the next review's start
-                 removes one an unfinished review left                      removed
+                 removes one an unfinished review left. Fixing a pull request
+                 that is not checked out at its head makes the same worktree
+                 again, and the post removes it                             removed
 refs/tagteam/reviews/<id>  where every fix commit of a review is kept, whether
                  the fixes landed as commits or as uncommitted edits: its
                  first-parent chain from the last fix commit holds them all.

@@ -129,8 +129,13 @@ export function github(cwd, { spawn = spawnSync, env = process.env } = {}) {
   };
 
   // One `gh api` call. `fields` are sent as strings (-f), `files` as the text of
-  // the file named (-F key=@file).
-  function api(method, endpoint, { fields = {}, files = {}, timeoutMs } = {}) {
+  // the file named (-F key=@file), and `input` is a JSON file sent as the whole
+  // body, which a nested array needs. Once a body file is given gh sends `fields`
+  // and `files` in the query string, so `input` excludes both.
+  function api(method, endpoint, { fields = {}, files = {}, input, timeoutMs } = {}) {
+    if (input && (Object.keys(fields).length > 0 || Object.keys(files).length > 0)) {
+      throw new Error("api: input is the whole body and cannot be combined with fields or files");
+    }
     let target = endpoint;
     if (target.includes("{owner}/{repo}")) {
       const repo = slug();
@@ -140,6 +145,7 @@ export function github(cwd, { spawn = spawnSync, env = process.env } = {}) {
     const argv = ["api", "-X", method, target, "-H", "Accept: application/vnd.github+json"];
     for (const [key, value] of Object.entries(fields)) if (value !== undefined && value !== null) argv.push("-f", `${key}=${value}`);
     for (const [key, file] of Object.entries(files)) if (file) argv.push("-F", `${key}=@${file}`);
+    if (input) argv.push("-H", "Content-Type: application/json", "--input", input);
     const result = spawn("gh", argv, {
       cwd, encoding: "utf8", shell: false, maxBuffer: BUFFER,
       ...(timeoutMs ? { timeout: Math.max(1, Math.ceil(timeoutMs)), killSignal: "SIGKILL" } : {})

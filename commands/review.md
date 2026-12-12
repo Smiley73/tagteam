@@ -11,11 +11,13 @@ allowed-tools: Read, Write, Bash, AskUserQuestion, Agent(tagteam:reviewer), Agen
 or one pull request of this repository against its own base, with the lenses the
 person picks, Codex when the configuration uses it, and the adversary. It needs no
 plan or spec. It ends at a short report and a record under `.tagteam/reviews/`,
-and for a branch it then offers to fix what the report found. It changes the
-checkout, the branch or any file only for fixes the person chose, and only
-through the driver: you never commit, reset or edit anything yourself. It sends
-nothing to GitHub. One review runs at a time in a repository: starting one
-removes the throwaway worktree an unfinished review left behind.
+and it then offers to fix what the report found. For a pull request the offer is
+to post the findings as one review on GitHub. It changes the checkout, the branch
+or any file only for fixes the person chose, and only through the driver: you
+never commit, reset, edit, push or post anything yourself, and you never call
+`gh` or git to do so. It sends nothing to GitHub until the person chooses to post
+a pull request's findings. One review runs at a time in a repository: starting
+one removes the throwaway worktree an unfinished review left behind.
 
 You are the orchestrator. `$P/scripts/review.mjs` sequences every step and prints
 everything that comes next: `say` lines to relay as given, `ask` a decision only a
@@ -85,13 +87,16 @@ an `ask` or no `next`.
   finished, end your turn and do the same on each one's finished notice.
 - **`report`**: print it exactly as given, with nothing before or after it, then
   run its `next`.
-- **`ask` with `questions`**: the fix offer. Ask both questions in one
-  `AskUserQuestion` call, the text as given, each with its `options`. Free text
-  under *Other* on the findings question is numbers from the report: write it
-  exactly as typed to `typedFile` with `Write` and run `answers.answered` with
-  ` --findings typed`; otherwise run it with ` --findings ` and the `code` picked.
-  Add ` --mode ` and the `code` picked on the second question. Never put what the
-  person typed on a command line. When the driver asks again, ask again.
+- **`ask` with `questions`**: the fix offer for a branch, or the offer to post a
+  pull request's findings. Ask both questions in one `AskUserQuestion` call, the
+  text as given, each with its `options`. Free text under *Other* on the findings
+  question is numbers from the report: write it exactly as typed to `typedFile`
+  with `Write` and run `answers.answered` with ` --findings typed`; otherwise run
+  it with ` --findings ` and the `code` picked. Add ` --mode ` and the `code`
+  picked on the second question, or ` --action ` and its `code` when its header is
+  "Action". Never put what the person typed on a command line. When the driver
+  asks again, ask again. Picking to post is the person's go-ahead: ask nothing
+  after it, and do not ask them to confirm.
 - **Fixing**: the driver sends one fixer at a time, as a `dispatch` and `set`
   like any other, commits what each one changed itself, and prints the steps
   that follow in `next`. Relay each `say` line as given, run each `next`, and
@@ -102,6 +107,14 @@ an `ask` or no `next`.
   that, and nothing else, when the person has put it right and asks to fix again.
   The last step prints the outcome, one line per finding and where the fixes
   are: print it exactly as given and stop.
+- **Posting**: for a pull request the steps after the fixes end in `post`, which
+  checks the pull request is still at the reviewed head, sends one review and
+  prints its address and type, one line per finding saying where it went, and
+  where the fix commits are. Run it like any `next`, relay it as given, and
+  never run it a second time: a review is posted at most once. A stop there
+  names whether the pull request moved or GitHub refused the review, and that the
+  fix commits are kept; relay it and do nothing about it. In the person's own
+  checkout the fix commits are left unpushed on the checked-out branch.
 
 The driver decides the rounds, the lenses' settings, what is re-sent and what is
 a clean result. A reader that never reported is named in the report's first line,
