@@ -45,6 +45,7 @@ import { buildRecord, readRecord, recordPath, updateRecord, writeRecord } from "
 import { branchProblem, pushLeased, pushPrediction, pushRemote, rangeProblem, remoteHead } from "./lib/review-push.mjs";
 import { buildReview, isBlocking, placementLine, readerName, readerNames, short, whereOf } from "./lib/review-payload.mjs";
 import { sandboxTrial } from "./sandbox-trial.mjs";
+import { normalizeRepoPath } from "./lib/matcher.mjs";
 import { parsePorcelain, primaryStatus } from "./snapshot-candidate.mjs";
 import { validateJson } from "./validate-json.mjs";
 
@@ -732,12 +733,18 @@ const NOT_RUN = "This pull request's code comes from another repository, so each
 
 const branchOf = (ref) => ref.replace(/^refs\/heads\//, "");
 const raisedBy = (finding) => finding.readers ?? [finding.lens];
-const fixable = (record) => record.findings.filter((finding) => !isPullRequestFinding(finding));
+// A fix commit leaves .tagteam/ out and a fixer's edit there stops the whole fix,
+// so a finding about a file under it is never handed to a fixer.
+const isTagteamFinding = (finding) => normalizeRepoPath(finding.file ?? "").startsWith(".tagteam/");
+const isFixable = (finding) => !isPullRequestFinding(finding) && !isTagteamFinding(finding);
+const fixable = (record) => record.findings.filter(isFixable);
 const numbersOf = (findings) => findings.map((finding) => finding.number).join(", ");
 const readJsonOrNull = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
 
 // What is uncommitted in the site, outside tagteam's own state.
-const dirtOf = (dir) => primaryStatus(git(dir, ["status", "--porcelain", "-z"]).stdout);
+// Every untracked file is listed whatever status.showUntrackedFiles says, as a fix
+// commit stages them all.
+const dirtOf = (dir) => primaryStatus(git(dir, ["status", "--porcelain", "-z", "--untracked-files=all"]).stdout);
 
 // What a file holds, to tell one state of it from another: its mode and a hash
 // of its bytes, a link's target, and nothing for what is gone or is no file.
@@ -920,9 +927,11 @@ async function offer(options) {
   }
   const code = fixable(record);
   const apart = record.findings.filter((finding) => isPullRequestFinding(finding));
-  const say = apart.length > 0
-    ? [`${apart.length === 1 ? `Finding ${numbersOf(apart)} is` : `Findings ${numbersOf(apart)} are`} about the pull request or its history, which is not code, so ${apart.length === 1 ? "it is" : "they are"} not offered for fixing.`]
-    : [];
+  const state = record.findings.filter((finding) => !isPullRequestFinding(finding) && isTagteamFinding(finding));
+  const say = [
+    ...(apart.length > 0 ? [`${apart.length === 1 ? `Finding ${numbersOf(apart)} is` : `Findings ${numbersOf(apart)} are`} about the pull request or its history, which is not code, so ${apart.length === 1 ? "it is" : "they are"} not offered for fixing.`] : []),
+    ...(state.length > 0 ? [`${state.length === 1 ? `Finding ${numbersOf(state)} is` : `Findings ${numbersOf(state)} are`} about tagteam's own state under .tagteam/, which a fix leaves out, so ${state.length === 1 ? "it is" : "they are"} not offered for fixing.`] : [])
+  ];
   if (code.length === 0) return emit({ say: [...say, "Nothing in this report is code a fixer could change, so no fix is offered."] });
   askFix(dir, record, say);
 }
@@ -1038,7 +1047,7 @@ async function choosePull(options, run, dir, config) {
 // The chosen findings, recorded under the action chosen for them; the code ones are
 // fixed, and what ends it is the step `settleFixes` names.
 async function startAction(options, run, dir, config, action, findings) {
-  const fixNumbers = findings.filter((finding) => !isPullRequestFinding(finding)).map((finding) => finding.number);
+  const fixNumbers = findings.filter(isFixable).map((finding) => finding.number);
   updateRecord(dir, (entry) => { entry.post = { action, selected: findings.map((finding) => finding.number), id: null, url: null, type: null }; });
   if (fixNumbers.length === 0) {
     return emit({
@@ -1433,7 +1442,7 @@ async function post(options) {
   if (!record.post) throw new Stop("Nothing was chosen to post; run offer, which asks.", 2);
   if (record.post.action !== "post") throw new Stop("Posting was not chosen for this review; run the step the last output named.", 2);
   const selected = record.findings.filter((finding) => record.post.selected.includes(finding.number));
-  if (selected.some((finding) => !isPullRequestFinding(finding)) && run.fix?.phase !== "settled") {
+  if (selected.some(isFixable) && run.fix?.phase !== "settled") {
     throw new Stop("The fixes are not finished; run the step the last output named.", 2);
   }
   const seen = pullMoved(run);
@@ -1527,7 +1536,7 @@ async function push(options) {
   const record = readRecord(dir);
   if (record.post?.action !== "push") throw new Stop("Nothing was chosen to push; run offer, which asks.", 2);
   const selected = record.findings.filter((finding) => record.post.selected.includes(finding.number));
-  if (selected.some((finding) => !isPullRequestFinding(finding)) && run.fix?.phase !== "settled") {
+  if (selected.some(isFixable) && run.fix?.phase !== "settled") {
     throw new Stop("The fixes are not finished; run the step the last output named.", 2);
   }
   const commits = (run.fix?.commits ?? []).map((entry) => entry.commit);
@@ -1629,7 +1638,8 @@ function pushOutcome(dir, selected) {
   const record = readRecord(dir);
   return selected.map((chosen) => {
     const finding = record.findings.find((entry) => entry.id === chosen.id);
-    return isPullRequestFinding(finding) ? `${finding.number}. ${finding.title} — about the pull request or its history, which is not code, so there was nothing to push.` : outcomeLine(finding, "pushed");
+    if (isPullRequestFinding(finding)) return `${finding.number}. ${finding.title} — about the pull request or its history, which is not code, so there was nothing to push.`;
+    return isTagteamFinding(finding) ? `${finding.number}. ${finding.title} — about tagteam's own state under .tagteam/, which a fix leaves out, so there was nothing to push.` : outcomeLine(finding, "pushed");
   });
 }
 
