@@ -172,6 +172,44 @@ test("committed mode makes one commit per finding on the branch, each only its o
   assert.ok(fs.existsSync(path.join(staged.repo, ".tagteam", "plans", "draft", "goal.md")));
 });
 
+test("with status.showUntrackedFiles off, a fixer's new file is seen, committed with its own finding and not the next one's", () => {
+  const staged = stageBranch();
+  git(staged.repo, "config", "status.showUntrackedFiles", "no");
+  const flow = reported({ correctness: [finding("no guard", 1), finding("sum is wrong", 2)] }, staged);
+  follow(staged, flow.report);
+  const asked = choose(flow, "all", "committed");
+  assert.equal(asked.status, 0, asked.stderr);
+  const edits = { "no guard": { "guard.js": "export const guard = 1;\n" }, "sum is wrong": { "app.js": "export const add = (a, b) => a + b;\n// guarded\n" } };
+  fixer(staged, asked, { edits });
+  const second = follow(staged, asked);
+  assert.ok(!/changed nothing/.test(second.json.say?.join("\n") ?? ""), "the new file was reported as no change");
+  fixer(staged, second, { edits });
+  follow(staged, asked);
+  const [one, two] = commitsAbove(staged.repo, flow.reviewed);
+  assert.deepEqual(filesOf(staged.repo, one), ["guard.js"]);
+  assert.deepEqual(filesOf(staged.repo, two), ["app.js"]);
+  assert.deepEqual(flow.record().findings.map((entry) => [entry.result.state, entry.result.commit]), [["committed", one], ["committed", two]]);
+});
+
+test("a finding about a file under .tagteam/ is not offered for fixing, and the others are fixed", () => {
+  const staged = stageBranch();
+  const lens = path.join(".tagteam", "lenses", "style.md");
+  fs.mkdirSync(path.join(staged.repo, path.dirname(lens)), { recursive: true });
+  fs.writeFileSync(path.join(staged.repo, lens), "# Style\n");
+  git(staged.repo, "add", "-f", lens);
+  git(staged.repo, "commit", "-m", "Add a lens brief");
+  const flow = reported({ correctness: [{ ...major(lens), title: "the brief is vague", line: 1 }, finding("sum is wrong", 1)] }, staged);
+  const offered = follow(staged, flow.report);
+  const brief = flow.record().findings.find((entry) => entry.title === "the brief is vague");
+  assert.deepEqual(offered.json.say, [`Finding ${brief.number} is about tagteam's own state under .tagteam/, which a fix leaves out, so it is not offered for fixing.`]);
+  assert.match(offered.json.questions[0].question, new RegExp(`such as ${numberOf(flow, "sum is wrong")}\\.`));
+  const asked = choose(flow, "all", "committed");
+  assert.equal(asked.status, 0, asked.stderr);
+  const step = fixer(staged, asked, { edits: { "sum is wrong": { "app.js": "export const add = (a, b) => a + b;\n// guarded\n" } } });
+  assert.equal(step, "sum is wrong");
+  assert.deepEqual(flow.record().fix.selected, [numberOf(flow, "sum is wrong")]);
+});
+
 test("uncommitted mode moves the branch back and leaves the fixes as unstaged edits, with the commits kept under the reference", () => {
   const run = twoFixes("uncommitted");
   const { staged, reviewed } = run;
