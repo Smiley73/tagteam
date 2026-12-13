@@ -165,6 +165,17 @@ test("create, edit, merge and rerun send the method, endpoint and fields GitHub'
   assert.deepEqual(hub.mergeArgs(4, { method: "squash", sha: "d" }), { endpoint: "repos/{owner}/{repo}/pulls/4/merge", fields: { merge_method: "squash", sha: "d" } });
 });
 
+test("a body file is sent whole with --input, and never together with fields or files", () => {
+  const rec = recorder(() => ({ id: 9 }));
+  const hub = client(rec);
+  hub.api("POST", "repos/{owner}/{repo}/pulls/4/reviews", { input: "/tmp/review.json" });
+  assert.deepEqual(rec.gh()[0], ["api", "-X", "POST", `repos/${REPO}/pulls/4/reviews`, "-H", "Accept: application/vnd.github+json", "-H", "Content-Type: application/json", "--input", "/tmp/review.json"]);
+  for (const mixed of [{ fields: { event: "COMMENT" } }, { files: { body: "/tmp/body.md" } }]) {
+    assert.throws(() => hub.api("POST", "repos/{owner}/{repo}/pulls/4/reviews", { input: "/tmp/review.json", ...mixed }), /input is the whole body/);
+  }
+  assert.equal(rec.gh().length, 1, "a mixed call reached gh");
+});
+
 test("a refusal carries GitHub's own reasons on the lines after gh's", () => {
   const rec = recorder(() => ({
     status: 1, stderr: "gh: Validation Failed (HTTP 422)\n",

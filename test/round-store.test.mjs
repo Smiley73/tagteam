@@ -770,6 +770,24 @@ test("a snapshot that refuses never clears the round it was pointed at", () => {
   assert.equal(readRoundMarker(outDir).attempts, 1);
 });
 
+test("tagteam's own state is not a change in the primary or in a checkout read in place, but is one in a separate shipping worktree", () => {
+  const source = repo();
+  const outDir = path.join(temp("rounds"), "1");
+  const edit = (dir) => {
+    fs.mkdirSync(path.join(dir, ".tagteam", "lenses"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".tagteam", "lenses", "extra.md"), "edited\n");
+  };
+  edit(source.dir);
+  assert.equal(snapshot(source, outDir).candidateOid, source.candidate, "tagteam's state in a checkout read in place was refused");
+
+  const worktree = path.join(temp("ship"), "worktree");
+  source.git("worktree", "add", "--detach", worktree, source.candidate);
+  edit(worktree);
+  assert.throws(() => snapshotCandidate({
+    worktree, primary: source.dir, base: source.base, candidate: source.candidate, "out-dir": path.join(temp("rounds"), "1")
+  }), /shipping worktree changed after the candidate commit/);
+});
+
 test("an existing verify log stops the run before the command executes", () => {
   const source = repo();
   const outDir = path.join(temp("rounds"), "1");

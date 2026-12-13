@@ -39,6 +39,15 @@ it against the code.
 Subagents write their own outputs; scripts read them. Nothing large is ever
 moved between steps by passing it through a model.
 
+A review has no plan, spec or ship state behind it, and its panel is the ship's. The review
+driver, `scripts/review.mjs`, builds the same reader dispatches the ship builds, from one
+shared module, and sends the lens readers, Codex and the adversary as one set. Where a
+spec would stand, the readers are given a statement of what the change is for, written from
+the pull request or the commit messages and quoted as text under review. The review reads
+the checkout in place when the target is exactly the clean checked-out commit, and
+otherwise from a throwaway worktree outside the repository that every exit path removes.
+It ends at a report the driver renders and a record tied to the reviewed commit.
+
 Decisions that are silent when wrong are code, not prose: which commit gets
 merged, whether the gates are satisfied, how CI checks classify, which round a
 commit belongs to, and which settings a dispatch runs at. What is left in the
