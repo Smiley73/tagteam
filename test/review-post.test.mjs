@@ -73,6 +73,23 @@ test("a finding whose own line is outside the diff, or that names none, goes inl
   assert.equal(unconfirmed.placements[1].placed, "summary", "an unconfirmed fix moved its finding inline");
 });
 
+test("a fix posted as text carries only its verdict's label", () => {
+  const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(15, 1, ["line 15"], ["fixed 15"])) }];
+  for (const [state, label] of [["confirmed", "Suggested fix:"], ["not-confirmed", "Possible fix, which a re-check did not confirm:"],
+    ["no-verdict", "Possible fix, which a re-check gave no verdict on:"], ["unresolved", "Attempted fix, left unresolved:"], ["not-attempted", "Possible fix, not re-checked:"]]) {
+    const built = build([{ ...finding(1), result: made(state) }], { fixes });
+    assert.equal(built.placements[1].fix, "diff", `a two-place ${state} fix was not posted as text`);
+    assert.match(built.comments[0].body, new RegExp(`\\n\\n${label}\\n\\n\`\`\`diff\\n`), `the ${state} fix is not labelled ${label}`);
+  }
+});
+
+test("a finding whose own line is outside the diff stays in the summary when its confirmed fix cannot be a suggestion", () => {
+  const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(15, 1, ["line 15"], ["fixed 15"])) }];
+  const built = build([{ ...finding(1, { line: 9 }), result: made("confirmed") }], { fixes });
+  assert.deepEqual(built.placements[1], { placed: "summary", why: "its line is outside the pull request's diff", fix: "diff" });
+  assert.deepEqual(built.comments, []);
+});
+
 test("a finding whose line is outside every hunk, or has none, lands in the summary with its fix as text", () => {
   const outside = finding(1, { line: 9, fix: "guard it" });
   const nowhere = finding(2, { file: null, line: null, scope: "history" });

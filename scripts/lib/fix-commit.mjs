@@ -54,8 +54,8 @@ export function gpgsignIn(dir, { shared = false } = {}) {
  * proved it held, so a stop never leaves what the fixer changed staged. A failure
  * before the commit exists commits nothing; one after it carries the commit as
  * `error.commit`, so the caller can say it was made. Staged changes under
- * `.tagteam/` are refused before anything is staged: the staging leaves that
- * folder out and cannot take them back out of the index.
+ * `.tagteam/` are refused before anything is staged: the staging resets that
+ * folder to `parent`, which would silently unstage them.
  */
 export function fixCommit(dir, { configPath, parent, message, moves = [] }) {
   const kept = must(dir, ["diff", "--cached", "--name-only", parent, "--", ".tagteam"]);

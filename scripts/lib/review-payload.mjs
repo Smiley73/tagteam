@@ -148,6 +148,7 @@ function fixLabel(result) {
   switch (result.state) {
     case "confirmed": return "Suggested fix:";
     case "not-confirmed": return "Possible fix, which a re-check did not confirm:";
+    case "no-verdict": return "Possible fix, which a re-check gave no verdict on:";
     case "unresolved": return "Attempted fix, left unresolved:";
     default: return "Possible fix, not re-checked:";
   }
