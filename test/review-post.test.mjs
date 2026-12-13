@@ -101,6 +101,18 @@ test("a confirmed fix that changes two places inside the diff is two suggestions
   assert.match(offDiff.comments[0].body, /This finding is about app\.js:9\./);
 });
 
+test("a confirmed fix that changes two files, both inside the diff, is one suggestion in each", () => {
+  const OTHER = ["a", "b", "c"];
+  const pullDiff = `${PULL_DIFF}\ndiff --git a/other.js b/other.js\nindex 1..2 100644\n--- a/other.js\n+++ b/other.js\n@@ -1,3 +1,3 @@\n a\n-old b\n+b\n c`;
+  const diff = `${fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]))}\ndiff --git a/other.js b/other.js\n--- a/other.js\n+++ b/other.js\n@@ -2 +2 @@\n-b\n+fixed b`;
+  const built = build([{ ...finding(1), result: made("confirmed") }], {
+    pullDiff, fixes: [{ number: 1, commit: "c".repeat(40), diff }], headLines: (file) => (file === "app.js" ? HEAD : file === "other.js" ? OTHER : null)
+  });
+  assert.deepEqual(built.placements[1].parts, [{ path: "other.js", line: 2, startLine: null }]);
+  assert.deepEqual(built.comments.map(({ path, line }) => [path, line]), [["app.js", 4], ["other.js", 2]]);
+  assert.match(built.comments[1].body, /part 2 of 2;[^]*```suggestion\nfixed b\n```$/);
+});
+
 test("a finding whose own line is outside the diff stays in the summary when its confirmed fix cannot be a suggestion", () => {
   const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(9, 1, ["line 9"], ["fixed 9"])) }];
   const built = build([{ ...finding(1, { line: 9 }), result: made("confirmed") }], { fixes });

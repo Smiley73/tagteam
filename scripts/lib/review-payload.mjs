@@ -120,8 +120,6 @@ function mapBack(earlier, path, first, last) {
   return [from, to];
 }
 
-// The lines of the reviewed head that fix `index` replaces and what replaces them,
-// or null when the fix cannot be a suggested change.
 // One place a fix changes, as a suggestion over the reviewed head, or null.
 function hunkSuggestion(prior, path, head, hunk, ranges) {
   if (hunk.noNewline) return null;
