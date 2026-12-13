@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { git, write, arriveAll, outputOf, resultOf, restCalls } from "./ship-stage.mjs";
-import { MARKER, NOTICE, buildReview } from "../scripts/lib/review-payload.mjs";
+import { MARKER, NOTICE, buildReview, placementLine } from "../scripts/lib/review-payload.mjs";
 import { answer, follow, review, reviewDir, stagePull, toPanel, where } from "./review-stage.mjs";
 
 // --- the payload module ---------------------------------------------------------------
@@ -74,17 +74,35 @@ test("a finding whose own line is outside the diff, or that names none, goes inl
 });
 
 test("a fix posted as text carries only its verdict's label", () => {
-  const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(15, 1, ["line 15"], ["fixed 15"])) }];
+  const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(9, 1, ["line 9"], ["fixed 9"])) }];
   for (const [state, label] of [["confirmed", "Suggested fix:"], ["not-confirmed", "Possible fix, which a re-check did not confirm:"],
     ["no-verdict", "Possible fix, which a re-check gave no verdict on:"], ["unresolved", "Attempted fix, left unresolved:"], ["not-attempted", "Possible fix, not re-checked:"]]) {
     const built = build([{ ...finding(1), result: made(state) }], { fixes });
-    assert.equal(built.placements[1].fix, "diff", `a two-place ${state} fix was not posted as text`);
+    assert.equal(built.placements[1].fix, "diff", `a ${state} fix with a place outside the diff was not posted as text`);
     assert.match(built.comments[0].body, new RegExp(`\\n\\n${label}\\n\\n\`\`\`diff\\n`), `the ${state} fix is not labelled ${label}`);
   }
 });
 
-test("a finding whose own line is outside the diff stays in the summary when its confirmed fix cannot be a suggestion", () => {
+test("a confirmed fix that changes two places inside the diff is two suggestions, the finding's own line first", () => {
   const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(15, 1, ["line 15"], ["fixed 15"])) }];
+  const atFour = build([{ ...finding(1), result: made("confirmed") }], { fixes });
+  assert.deepEqual(atFour.placements[1], { placed: "inline", path: "app.js", line: 4, startLine: null, fix: "suggestion", parts: [{ path: "app.js", line: 15, startLine: null }] });
+  assert.deepEqual(atFour.comments.map(({ path, line }) => [path, line]), [["app.js", 4], ["app.js", 15]]);
+  assert.match(atFour.comments[0].body, /detail 1\n\nSuggested change, part 1 of 2; apply the parts together with Add suggestion to batch\.\n\n```suggestion\nfixed 4\n```$/);
+  assert.equal(atFour.comments[1].body, `${MARKER}\n\n**finding 1** — Suggested change, part 2 of 2; apply the parts together with Add suggestion to batch.\n\n\`\`\`suggestion\nfixed 15\n\`\`\``);
+  const atFifteen = build([{ ...finding(1, { line: 15 }), result: made("confirmed") }], { fixes });
+  assert.deepEqual(atFifteen.comments.map(({ line }) => line), [15, 4], "the part over the finding's own line does not carry it");
+  assert.match(atFifteen.comments[0].body, /detail 1\n\nSuggested change, part 2 of 2;/);
+  assert.doesNotMatch(atFifteen.comments[0].body, /This finding is about/);
+  assert.equal(placementLine({ number: 1, title: "finding 1" }, atFifteen.placements[1]),
+    "1. finding 1 — inline at app.js:15, with a suggested change in 2 parts, the others at app.js:4.");
+  const offDiff = build([{ ...finding(1, { line: 9 }), result: made("confirmed") }], { fixes });
+  assert.deepEqual([offDiff.placements[1].line, offDiff.comments.length], [4, 2], "a finding off the diff does not carry the first part");
+  assert.match(offDiff.comments[0].body, /This finding is about app\.js:9\./);
+});
+
+test("a finding whose own line is outside the diff stays in the summary when its confirmed fix cannot be a suggestion", () => {
+  const fixes = [{ number: 1, commit: "c".repeat(40), diff: fixDiff(replace(4, 1, ["line 4"], ["fixed 4"]), replace(9, 1, ["line 9"], ["fixed 9"])) }];
   const built = build([{ ...finding(1, { line: 9 }), result: made("confirmed") }], { fixes });
   assert.deepEqual(built.placements[1], { placed: "summary", why: "its line is outside the pull request's diff", fix: "diff" });
   assert.deepEqual(built.comments, []);
@@ -151,12 +169,13 @@ test("a second fix whose lines an earlier fix shifted maps to the reviewed head'
     "a fix over a gap an earlier fix left was a suggestion");
 });
 
-test("a fix that is not one change in one existing file, or lies outside the pull request's hunks, is text", () => {
+test("a fix that changes a file not at the head, or a place outside the pull request's hunks, is text", () => {
   const confirmed = (diff) => build([{ ...finding(1), result: made("confirmed") }], { fixes: [{ number: 1, commit: "c", diff }] }).placements[1].fix;
-  assert.equal(confirmed(fixDiff(replace(4, 1, ["line 4"], ["x"]), replace(5, 1, ["line 5"], ["y"]))), "diff", "two hunks");
+  assert.equal(confirmed(fixDiff(replace(4, 1, ["line 4"], ["x"]), replace(9, 1, ["line 9"], ["y"]))), "diff", "two places, one outside every hunk");
+  assert.equal(confirmed(fixDiff(["@@ -4,0 +5 @@", "+added"], replace(4, 1, ["line 4"], ["x"]))), "diff", "two places over the same head line");
   assert.equal(confirmed(fixDiff(replace(9, 1, ["line 9"], ["x"]))), "diff", "outside every hunk");
   assert.equal(confirmed(fixDiff(replace(4, 1, ["not line 4"], ["x"]))), "diff", "removed lines that are not the head's");
-  assert.equal(confirmed(`${fixDiff(replace(4, 1, ["line 4"], ["x"]))}\ndiff --git a/other.js b/other.js\n--- a/other.js\n+++ b/other.js\n@@ -1 +1 @@\n-a\n+b`), "diff", "two files");
+  assert.equal(confirmed(`${fixDiff(replace(4, 1, ["line 4"], ["x"]))}\ndiff --git a/other.js b/other.js\n--- a/other.js\n+++ b/other.js\n@@ -1 +1 @@\n-a\n+b`), "diff", "a second file that is not at the head");
   assert.equal(confirmed("diff --git a/new.js b/new.js\nnew file mode 100644\n--- /dev/null\n+++ b/new.js\n@@ -0,0 +1 @@\n+x"), "diff", "a new file");
   // A removed line that begins with `--` is a removal, not a file header.
   const rule = build([{ ...finding(1), result: made("confirmed") }], {

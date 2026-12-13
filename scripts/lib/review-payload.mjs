@@ -9,9 +9,11 @@
 // pull request's diff on the head side, context lines included. A suggested
 // change replaces lines of the reviewed head, and the fix commits are stacked
 // (fix k's parent is fix k-1), so a fix is a suggestion only when it was confirmed
-// by the re-check, changes one existing file in one place, and its lines map back
-// to the reviewed head through the earlier fixes without any of them having
-// touched those lines.
+// by the re-check, changes only existing files, and every place it changes maps
+// back to the reviewed head through the earlier fixes, without any of them having
+// touched those lines, and lies inside the diff. A fix that changes several places
+// becomes one suggestion for each, which GitHub applies together as a batch; when
+// any one of them cannot be a suggestion, none is.
 
 import { isPullRequestFinding } from "../collect-findings.mjs";
 
@@ -120,23 +122,42 @@ function mapBack(earlier, path, first, last) {
 
 // The lines of the reviewed head that fix `index` replaces and what replaces them,
 // or null when the fix cannot be a suggested change.
-function suggestionOf(index, fixes, headLines, ranges) {
-  const [file, ...more] = fixes[index].files;
-  if (more.length > 0 || !file || file.path === null || file.status !== "modified" || file.binary || file.modeChange) return null;
-  if (file.hunks.length !== 1 || file.hunks[0].noNewline) return null;
-  const head = headLines(file.path);
-  if (!head) return null;
-  const [hunk] = file.hunks;
+// One place a fix changes, as a suggestion over the reviewed head, or null.
+function hunkSuggestion(prior, path, head, hunk, ranges) {
+  if (hunk.noNewline) return null;
   const insertion = hunk.oldCount === 0;
   const anchor = Math.max(1, hunk.oldStart);
-  const mapped = mapBack(fixes.slice(0, index), file.path, insertion ? anchor : hunk.oldStart, insertion ? anchor : hunk.oldStart + hunk.oldCount - 1);
+  const mapped = mapBack(prior, path, insertion ? anchor : hunk.oldStart, insertion ? anchor : hunk.oldStart + hunk.oldCount - 1);
   if (!mapped) return null;
   const [start, end] = mapped;
-  if (start < 1 || end > head.length || !inside(ranges, file.path, start, end)) return null;
+  if (start < 1 || end > head.length || !inside(ranges, path, start, end)) return null;
   const now = head.slice(start - 1, end);
-  if (insertion) return { path: file.path, start, end, lines: hunk.oldStart >= 1 ? [...now, ...hunk.added] : [...hunk.added, ...now] };
+  if (insertion) return { path, start, end, lines: hunk.oldStart >= 1 ? [...now, ...hunk.added] : [...hunk.added, ...now] };
   if (now.length !== hunk.removed.length || now.some((text, at) => text !== hunk.removed[at])) return null;
-  return { path: file.path, start, end, lines: hunk.added };
+  return { path, start, end, lines: hunk.added };
+}
+
+// Every place fix `index` changes, as suggestions in file and line order, or null
+// when any one of them cannot be one. Two that would cover the same head line,
+// which GitHub cannot apply together, make it null too.
+function suggestionsOf(index, fixes, headLines, ranges) {
+  const prior = fixes.slice(0, index);
+  const suggestions = [];
+  const { files } = fixes[index];
+  if (files.length === 0) return null;
+  for (const file of files) {
+    if (file.path === null || file.status !== "modified" || file.binary || file.modeChange || file.hunks.length === 0) return null;
+    const head = headLines(file.path);
+    if (!head) return null;
+    for (const hunk of file.hunks) {
+      const suggestion = hunkSuggestion(prior, file.path, head, hunk, ranges);
+      if (!suggestion) return null;
+      suggestions.push(suggestion);
+    }
+  }
+  const sorted = suggestions.toSorted((a, b) => (a.path === b.path ? a.start - b.start : a.path < b.path ? -1 : 1));
+  if (sorted.some((one, at) => at > 0 && sorted[at - 1].path === one.path && sorted[at - 1].end >= one.start)) return null;
+  return sorted;
 }
 
 // --- text ------------------------------------------------------------------------
@@ -164,12 +185,16 @@ function fixText(finding, fix) {
   return finding.fix ? `Proposed repair: ${finding.fix}` : "";
 }
 
-function inlineBody(finding, suggestion, fix) {
+// "Part 1 of 2" when a fix is posted as more than one suggestion, else nothing.
+const partOf = (at, count) => (count > 1 ? `Suggested change, part ${at + 1} of ${count}; apply the parts together with Add suggestion to batch.` : null);
+
+function inlineBody(finding, suggestion, fix, part = null) {
   const own = whereOf(finding);
   const parts = [MARKER, `**${finding.title}** — ${finding.severity}`];
   if (suggestion && (suggestion.path !== finding.file || suggestion.end !== finding.line)) parts.push(`This finding is about ${own}.`);
   parts.push(finding.detail);
   if (suggestion) {
+    if (part) parts.push(part);
     parts.push(fenced(suggestion.lines.join("\n"), "suggestion"));
   } else {
     const text = fixText(finding, fix);
@@ -193,6 +218,15 @@ function typeNote(blocking, author, viewer) {
   return author.toLowerCase() === viewer.toLowerCase() ? "it is your own pull request, and GitHub does not take a request for changes on one's own" : null;
 }
 
+// A review comment over `place`'s lines, on the head side.
+function commentAt(place, body) {
+  const comment = { path: place.path, line: place.end, side: "RIGHT", body };
+  if (place.start !== place.end) Object.assign(comment, { start_line: place.start, start_side: "RIGHT" });
+  return comment;
+}
+
+const spanOf = (place) => ({ path: place.path, line: place.end, startLine: place.start === place.end ? null : place.start });
+
 /**
  * `{ event, note, body, comments, placements }`. `selected` are the finding
  * numbers to post; `pullDiff` is `git diff` of the merge base to the reviewed head
@@ -213,7 +247,11 @@ export function buildReview({ record, selected, pullDiff, fixes, headLines, auth
     const at = stack.findIndex((fix) => fix.number === finding.number);
     const fix = at >= 0 ? stack[at] : null;
     const confirmed = fix !== null && finding.result?.state === "confirmed";
-    const suggestion = confirmed ? suggestionOf(at, stack, headLines, ranges) : null;
+    const suggestions = confirmed ? suggestionsOf(at, stack, headLines, ranges) : null;
+    // The comment that carries the finding is the part over the finding's own
+    // line when there is one; every other part is a comment of its own.
+    const main = suggestions ? Math.max(0, suggestions.findIndex((one) => one.path === finding.file && one.start <= finding.line && finding.line <= one.end)) : -1;
+    const suggestion = suggestions ? suggestions[main] : null;
     const kept = fix ? "diff" : finding.fix ? "proposed" : "none";
     // A suggestion is placed at the lines its fix changes, which lie inside the
     // pull request's diff, so a finding that names a line outside it, or none,
@@ -228,10 +266,17 @@ export function buildReview({ record, selected, pullDiff, fixes, headLines, auth
       continue;
     }
     const anchor = suggestion ?? { path: finding.file, start: finding.line, end: finding.line };
-    const comment = { path: anchor.path, line: anchor.end, side: "RIGHT", body: inlineBody(finding, suggestion, fix) };
-    if (anchor.start !== anchor.end) Object.assign(comment, { start_line: anchor.start, start_side: "RIGHT" });
-    comments.push(comment);
-    placements[finding.number] = { placed: "inline", path: anchor.path, line: anchor.end, startLine: anchor.start === anchor.end ? null : anchor.start, fix: suggestion ? "suggestion" : kept };
+    const count = suggestions?.length ?? 0;
+    comments.push(commentAt(anchor, inlineBody(finding, suggestion, fix, partOf(main, count))));
+    const others = (suggestions ?? []).filter((one) => one !== suggestion);
+    for (const one of others) {
+      const part = partOf(suggestions.indexOf(one), count);
+      comments.push(commentAt(one, [MARKER, `**${finding.title}** — ${part}`, fenced(one.lines.join("\n"), "suggestion")].join("\n\n")));
+    }
+    placements[finding.number] = {
+      ...spanOf(anchor), placed: "inline", fix: suggestion ? "suggestion" : kept,
+      ...(others.length > 0 ? { parts: others.map(spanOf) } : {})
+    };
   }
   const blocking = posted.filter(isBlocking);
   const never = record.readers.missing.map((gap) => readerName(gap.reader));
@@ -248,6 +293,7 @@ export function placementLine(finding, placement) {
   const what = `${finding.number}. ${finding.title}`;
   const fix = { suggestion: "with a suggested change", diff: "with its fix as text, not as a suggested change", proposed: "with a proposed repair as text", none: "with no fix" }[placement.fix];
   if (placement.placed === "summary") return `${what} — in the summary, because ${placement.why}, ${fix}.`;
-  const where = placement.startLine ? `${placement.path}:${placement.startLine}-${placement.line}` : `${placement.path}:${placement.line}`;
-  return `${what} — inline at ${where}, ${fix}.`;
+  const where = (span) => (span.startLine ? `${span.path}:${span.startLine}-${span.line}` : `${span.path}:${span.line}`);
+  const parts = placement.parts ? ` in ${placement.parts.length + 1} parts, the others at ${placement.parts.map(where).join(", ")}` : "";
+  return `${what} — inline at ${where(placement)}, ${fix}${parts}.`;
 }
