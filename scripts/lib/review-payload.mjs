@@ -189,7 +189,8 @@ const partOf = (at, count) => (count > 1 ? `Suggested change, part ${at + 1} of 
 function inlineBody(finding, suggestion, fix, part = null) {
   const own = whereOf(finding);
   const parts = [MARKER, `**${finding.title}** — ${finding.severity}`];
-  if (suggestion && (suggestion.path !== finding.file || suggestion.end !== finding.line)) parts.push(`This finding is about ${own}.`);
+  // Said only when the comment's lines do not already include the finding's own.
+  if (suggestion && (suggestion.path !== finding.file || !(suggestion.start <= finding.line && finding.line <= suggestion.end))) parts.push(`This finding is about ${own}.`);
   parts.push(finding.detail);
   if (suggestion) {
     if (part) parts.push(part);

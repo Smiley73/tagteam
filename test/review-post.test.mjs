@@ -52,7 +52,7 @@ test("a confirmed single-hunk fix inside a hunk is a suggestion over the reviewe
   const range = build([{ ...finding(1), result: made("confirmed") }], { fixes: [{ number: 1, commit: "c", diff: fixDiff(replace(4, 2, ["line 4", "line 5"], ["```", "x"])) }] });
   assert.deepEqual([range.comments[0].start_line, range.comments[0].line, range.comments[0].start_side], [4, 5, "RIGHT"]);
   assert.match(range.comments[0].body, /````suggestion\n```\nx\n````/, "the fence is not longer than the backticks inside");
-  assert.match(range.comments[0].body, /^This finding is about app\.js:4\.$/m, "the finding's own line is not named when the range ends elsewhere");
+  assert.doesNotMatch(range.comments[0].body, /This finding is about/, "a finding whose line is inside the suggestion's range is pointed at again");
   assert.doesNotMatch(confirmed.comments[0].body, /This finding is about/);
   const deletion = build([{ ...finding(1), result: made("confirmed") }], { fixes: [{ number: 1, commit: "c", diff: fixDiff(["@@ -4 +3,0 @@", "-line 4"]) }] });
   assert.match(deletion.comments[0].body, /```suggestion\n```/);
