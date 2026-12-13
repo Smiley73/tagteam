@@ -191,6 +191,25 @@ test("with status.showUntrackedFiles off, a fixer's new file is seen, committed 
   assert.deepEqual(flow.record().findings.map((entry) => [entry.result.state, entry.result.commit]), [["committed", one], ["committed", two]]);
 });
 
+test("in a repository whose .gitignore ignores the whole .tagteam/ folder, a fix is committed without it", () => {
+  const staged = stageBranch();
+  const ignore = path.join(staged.repo, ".gitignore");
+  fs.appendFileSync(ignore, ".tagteam/\n");
+  git(staged.repo, "add", ".gitignore");
+  git(staged.repo, "commit", "-qm", "Ignore tagteam's folder");
+  const flow = reported({ correctness: [finding("sum is wrong", 2)] }, staged);
+  follow(staged, flow.report);
+  const asked = choose(flow, "all", "committed");
+  assert.equal(asked.status, 0, asked.stderr);
+  fixer(staged, asked, { edits: { "sum is wrong": { "app.js": "export const add = (a, b) => a + b;\n// fixed\n" } } });
+  const done = follow(staged, asked);
+  assert.equal(done.status, 0, done.stderr);
+  const [one] = commitsAbove(staged.repo, flow.reviewed);
+  assert.ok(one, "no fix commit was made");
+  assert.deepEqual(filesOf(staged.repo, one), ["app.js"]);
+  assert.deepEqual(flow.record().findings.map((entry) => [entry.result.state, entry.result.commit]), [["committed", one]]);
+});
+
 test("a finding about a file under .tagteam/ is not offered for fixing, and the others are fixed", () => {
   const staged = stageBranch();
   const lens = path.join(".tagteam", "lenses", "style.md");

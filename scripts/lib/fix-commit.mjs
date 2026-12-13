@@ -62,7 +62,11 @@ export function fixCommit(dir, { configPath, parent, message, moves = [] }) {
   if (kept !== "") throw new Error(`there are staged changes under .tagteam/ (${kept.split("\n")[0]}), which a fix commit leaves out; unstage them first. Nothing was committed.`);
   let commit = null;
   try {
-    must(dir, ["add", "-A", "--", ".", ":(exclude).tagteam"]);
+    // Staged whole, then `.tagteam/` taken back out. An exclude pathspec would say
+    // the same in one call, but git refuses it, failing the add, when the
+    // repository's .gitignore ignores the whole folder.
+    must(dir, ["add", "-A", "--", "."]);
+    must(dir, ["reset", "-q", parent, "--", ".tagteam"]);
     const guarded = spawnSync(process.execPath, [path.join(SCRIPTS, "guard-staged.mjs"), dir, configPath], { encoding: "utf8", shell: false });
     if (guarded.status !== 0) throw new Error(`guard-staged.mjs failed: ${said(guarded).split("\n")[0]}`);
     const tree = must(dir, ["write-tree"]);
