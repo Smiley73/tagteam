@@ -911,9 +911,13 @@ function splitOpen(said) {
       at += 1;
     } else {
       blocks += 1;
-      // As in Markdown, a list item ends the paragraph with no blank line.
-      at += 1;
-      while (at < lines.length && !blank(at) && !LIST_ITEM.test(lines[at].trimStart())) at += 1;
+      // As in Markdown, a list item ends the paragraph with no blank line. A
+      // line under the whole sentence is a person's, and stays in the text.
+      let sentence = lines[at];
+      for (at += 1; at < lines.length && !blank(at) && !LIST_ITEM.test(lines[at].trimStart()); at += 1) {
+        if (!sentence.replace(/\s+/g, " ").includes(STILL_OPEN)) sentence += ` ${lines[at]}`;
+        else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
+      }
       for (;;) {
         let next = at;
         while (next < lines.length && blank(next)) next += 1;

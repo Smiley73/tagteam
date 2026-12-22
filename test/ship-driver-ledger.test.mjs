@@ -227,6 +227,10 @@ test("a body that still lists findings a later review cleared loses the list and
   assert.equal(publish(`${STILL_OPEN}\n\n- **Major:** sub truncates large results\n  - Workaround: pass --safe.\n- Slow on Windows.\n`),
     "## Risk\n\n- Workaround: pass --safe.\n- Slow on Windows.\n");
   assert.equal(publish(`${STILL_OPEN}\n- Slow on Windows.\n- **Major:** sub truncates large results\n`), "## Risk\n\n- Slow on Windows.\n");
+  // So does a line set directly under the sentence, however it was wrapped.
+  for (const sentence of [STILL_OPEN, STILL_OPEN.replace(" in the plan's", "\nin the plan's")]) {
+    assert.equal(publish(`${sentence}\nSet the flag before deploy.\n\n- **Major:** sub truncates large results\n`), "## Risk\n\nSet the flag before deploy.\n");
+  }
 });
 
 test("a spec's own Risk line says the finding alone, the same however the spec stands, without its id or the spec line it came from", () => {
