@@ -55,7 +55,8 @@ import {
 import { findingRound, isPullRequestFinding } from "./collect-findings.mjs";
 import { awaitedByUnmerged, carryEligible, carryRefusal, carrying, mergesWithOpenFindings, onPlanBranch, recommendation } from "./lib/carry.mjs";
 import {
-  ACCEPTED_EMPTY, STILL_OPEN, acceptedChecksIn, acceptedCommandsIn, enterAcceptance, enterMerge, entriesOf, failingInPlan, isPendingLine, pendingLine, planLines, readLedger
+  ACCEPTED_EMPTY, STILL_OPEN, acceptedChecksIn, acceptedCommandsIn, enterAcceptance, enterMerge, entriesOf, failingInPlan, openBlock, pendingLine, planLines, readLedger,
+  LIST_ITEM, splitOpen
 } from "./lib/ledger.mjs";
 import { churnLines, churnSignal, looseLines, looseSignal } from "./lib/churn.mjs";
 import { REDESIGN_BRIEFS, fileHistory, redesignAsk, redesignFiles, renderBrief } from "./lib/redesign.mjs";
@@ -882,66 +883,6 @@ function unsaid(text, lines) {
   return lines.filter((line) => !said.includes(line));
 }
 
-// An empty comment is what ends a list in Markdown: without it the section's
-// own first list would read as more findings still open.
-const LIST_BREAK = "<!-- -->";
-const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
-// A line the driver wrote for an open finding before 0.14.17, one for each
-// finding with where it goes said on every one. Taken out wherever it is met, so
-// that a body sent by an earlier version does not keep both forms.
-const EARLIER_OPEN = /^- \S+ \((?:blocking|major|minor|nit)[^)]*\): .* it goes into the plan branch unresolved and is listed in the plan's pull request\.$/;
-
-// How the `STILL_OPEN` paragraph begins, which is what it is known by: a person
-// may have reworded or rewrapped the rest of it.
-const OPEN_HEADING = STILL_OPEN.slice(0, STILL_OPEN.indexOf(".**"));
-
-// A `## Risk` section's text without the open findings the driver wrote into it
-// — the `STILL_OPEN` paragraph, the finding lines listed under it and the comment
-// that ends the list — and what was taken out: each finding line, and whether it
-// was all one block in the form `composeBody` writes. Any other line in that
-// list is a person's or another of the driver's, and stays in the text.
-function splitOpen(said) {
-  const lines = said.split(/\r?\n/);
-  const blank = (at) => lines[at].trim() === "";
-  const rest = [];
-  const open = [];
-  let blocks = 0;
-  let earlier = false;
-  for (let at = 0; at < lines.length;) {
-    if (EARLIER_OPEN.test(lines[at])) {
-      earlier = true;
-      at += 1;
-    } else if (!lines[at].startsWith(OPEN_HEADING)) {
-      rest.push(lines[at]);
-      at += 1;
-    } else {
-      blocks += 1;
-      // As in Markdown, a list item ends the paragraph with no blank line. A
-      // line under the whole sentence is a person's, and stays in the text.
-      let sentence = lines[at];
-      for (at += 1; at < lines.length && !blank(at) && !LIST_ITEM.test(lines[at].trimStart()); at += 1) {
-        if (!sentence.replace(/\s+/g, " ").includes(STILL_OPEN)) sentence += ` ${lines[at]}`;
-        else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
-      }
-      for (;;) {
-        let next = at;
-        while (next < lines.length && blank(next)) next += 1;
-        let end = next;
-        while (end < lines.length && !blank(end)) end += 1;
-        const ends = next < end && lines[next].trim() === LIST_BREAK;
-        if (!ends && !lines.slice(next, end).some(isPendingLine)) break;
-        for (at = next; at < end; at += 1) {
-          if (isPendingLine(lines[at])) open.push(lines[at].trim());
-          else if (EARLIER_OPEN.test(lines[at])) earlier = true;
-          else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
-        }
-        if (ends) break;
-      }
-    }
-  }
-  return { rest: rest.join("\n").replace(/\n{3,}/g, "\n\n").trim(), open, whole: !earlier && blocks === (open.length > 0 ? 1 : 0) };
-}
-
 // Whether `text` lists under `## Risk` exactly the findings `open`, once, and
 // nothing where there are none.
 function saysOpen(text, open) {
@@ -977,8 +918,7 @@ function composeBody(text, { open = [], lines = [] }) {
   if (NOTHING_KNOWN.test(rest) && open.length + missing.length > 0) rest = "";
   const added = missing.map((line) => (LIST_ITEM.test(line) ? line : `\n${line}\n`)).join("\n").trim();
   const after = [rest, added].find(Boolean) ?? "";
-  const first = open.length > 0 ? `${STILL_OPEN}\n\n${open.join("\n")}${LIST_ITEM.test(after) ? `\n\n${LIST_BREAK}` : ""}` : "";
-  const body = [first, rest, added].filter(Boolean).join("\n\n") || "Nothing known.";
+  const body = [openBlock(open, after), rest, added].filter(Boolean).join("\n\n") || "Nothing known.";
   return `${whole.slice(0, start)}\n\n${body}\n${attribution ? `\n${attribution[0].trim()}\n` : ""}${last ? "" : `\n${whole.slice(end)}`}`;
 }
 

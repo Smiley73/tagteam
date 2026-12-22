@@ -136,14 +136,21 @@ export function entryLine(entry) {
   return `${describe(entry)}. ${REASONS[entry.reason]}`;
 }
 
+// The block a spec's own body lists its open findings in: `openBlock` writes it
+// and `splitOpen` reads it back.
+
+// How the `STILL_OPEN` paragraph begins, which is what it is known by: a person
+// may have reworded or rewrapped the rest of it.
+const OPEN_HEADING = "**Still open from review";
+
 /**
  * What stands once above the findings a spec's own body lists as open, and so
  * is not said on each of them: where they go if the spec merges.
  */
-export const STILL_OPEN = "**Still open from review.** If this merges, these are also listed in the plan's pull request.";
+export const STILL_OPEN = `${OPEN_HEADING}.** If this merges, these are also listed in the plan's pull request.`;
 
 /** Whether `line` is one `pendingLine` wrote. */
-export const isPendingLine = (line) => /^- \*\*(?:Blocking|Major|Minor|Nit):\*\* /.test(line);
+const isPendingLine = (line) => /^- \*\*(?:Blocking|Major|Minor|Nit):\*\* /.test(line);
 
 /**
  * The line in a spec's own body, under `STILL_OPEN`, for an entry it would make
@@ -153,6 +160,74 @@ export const isPendingLine = (line) => /^- \*\*(?:Blocking|Major|Minor|Nit):\*\*
  */
 export function pendingLine(entry) {
   return describe(entry);
+}
+
+// An empty comment is what ends a list in Markdown: without it the section's
+// own first list would read as more findings still open.
+const LIST_BREAK = "<!-- -->";
+/** Whether a line begins a list item. */
+export const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
+// A line the driver wrote for an open finding before 0.14.17, one for each
+// finding with where it goes said on every one. Taken out wherever it is met, so
+// that a body sent by an earlier version does not keep both forms.
+const EARLIER_OPEN = /^- \S+ \((?:blocking|major|minor|nit)[^)]*\): .* it goes into the plan branch unresolved and is listed in the plan's pull request\.$/;
+
+/**
+ * The block for the finding lines `open`, or nothing when there are none.
+ * `after` is the text that will stand below it.
+ */
+export function openBlock(open, after) {
+  if (open.length === 0) return "";
+  return `${STILL_OPEN}\n\n${open.join("\n")}${LIST_ITEM.test(after) ? `\n\n${LIST_BREAK}` : ""}`;
+}
+
+/**
+ * A `## Risk` section's text without the open findings the driver wrote into it
+ * — the `STILL_OPEN` paragraph, the finding lines listed under it and the comment
+ * that ends the list — and what was taken out: each finding line, and whether it
+ * was all one block in the form `openBlock` writes. Any other line in that list
+ * is a person's or another of the driver's, and stays in the text.
+ */
+export function splitOpen(said) {
+  const lines = said.split(/\r?\n/);
+  const blank = (at) => lines[at].trim() === "";
+  const rest = [];
+  const open = [];
+  let blocks = 0;
+  let earlier = false;
+  for (let at = 0; at < lines.length;) {
+    if (EARLIER_OPEN.test(lines[at])) {
+      earlier = true;
+      at += 1;
+    } else if (!lines[at].startsWith(OPEN_HEADING)) {
+      rest.push(lines[at]);
+      at += 1;
+    } else {
+      blocks += 1;
+      // As in Markdown, a list item ends the paragraph with no blank line. A
+      // line under the whole sentence is a person's, and stays in the text.
+      let sentence = lines[at];
+      for (at += 1; at < lines.length && !blank(at) && !LIST_ITEM.test(lines[at].trimStart()); at += 1) {
+        if (!sentence.replace(/\s+/g, " ").includes(STILL_OPEN)) sentence += ` ${lines[at]}`;
+        else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
+      }
+      for (;;) {
+        let next = at;
+        while (next < lines.length && blank(next)) next += 1;
+        let end = next;
+        while (end < lines.length && !blank(end)) end += 1;
+        const ends = next < end && lines[next].trim() === LIST_BREAK;
+        if (!ends && !lines.slice(next, end).some(isPendingLine)) break;
+        for (at = next; at < end; at += 1) {
+          if (isPendingLine(lines[at])) open.push(lines[at].trim());
+          else if (EARLIER_OPEN.test(lines[at])) earlier = true;
+          else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
+        }
+        if (ends) break;
+      }
+    }
+  }
+  return { rest: rest.join("\n").replace(/\n{3,}/g, "\n\n").trim(), open, whole: !earlier && blocks === (open.length > 0 ? 1 : 0) };
 }
 
 const short = (oid) => String(oid).slice(0, 12);
