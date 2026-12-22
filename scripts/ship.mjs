@@ -891,9 +891,10 @@ const EARLIER_OPEN = /^- \S+ \((?:blocking|major|minor|nit)[^)]*\): .* it goes i
 const OPEN_HEADING = STILL_OPEN.slice(0, STILL_OPEN.indexOf(".**"));
 
 // A `## Risk` section's text without the open findings the driver wrote into it
-// — the `STILL_OPEN` paragraph, the list under it and the comment that ends the
-// list — and what was taken out: each finding line, and whether it was all one
-// block in the form `composeBody` writes.
+// — the `STILL_OPEN` paragraph, the finding lines listed under it and the comment
+// that ends the list — and what was taken out: each finding line, and whether it
+// was all one block in the form `composeBody` writes. Any other line in that
+// list is a person's or another of the driver's, and stays in the text.
 function splitOpen(said) {
   const lines = said.split(/\r?\n/);
   const blank = (at) => lines[at].trim() === "";
@@ -910,16 +911,20 @@ function splitOpen(said) {
       at += 1;
     } else {
       blocks += 1;
-      while (at < lines.length && !blank(at)) at += 1;
+      // As in Markdown, a list item ends the paragraph with no blank line.
+      at += 1;
+      while (at < lines.length && !blank(at) && !LIST_ITEM.test(lines[at].trimStart())) at += 1;
       for (;;) {
         let next = at;
         while (next < lines.length && blank(next)) next += 1;
-        const ends = next < lines.length && lines[next].trim() === LIST_BREAK;
-        if (!ends && !(next < lines.length && isPendingLine(lines[next]))) break;
-        at = next;
-        while (at < lines.length && !blank(at)) {
+        let end = next;
+        while (end < lines.length && !blank(end)) end += 1;
+        const ends = next < end && lines[next].trim() === LIST_BREAK;
+        if (!ends && !lines.slice(next, end).some(isPendingLine)) break;
+        for (at = next; at < end; at += 1) {
           if (isPendingLine(lines[at])) open.push(lines[at].trim());
-          at += 1;
+          else if (EARLIER_OPEN.test(lines[at])) earlier = true;
+          else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
         }
         if (ends) break;
       }

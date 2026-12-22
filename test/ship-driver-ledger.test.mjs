@@ -190,11 +190,12 @@ test("the findings still open are one list at the top of Risk that each publish 
   // out of date — one finding a later review cleared, one of the two open now —
   // and it still holds a line in the form an earlier version wrote. What is sent
   // has the heading once, exactly the findings open now, and neither leftover.
+  // A bullet a person added under the list is kept, below it.
   const second = publish(`## Summary\nAdds sub.\n\n## Risk\n\n${STILL_OPEN}\n\n- **Minor:** a finding a later review cleared\n`
-    + "- **Major:** sub loses the sign of a negative result\n\n<!-- -->\n\n- Costs nothing to run.\n"
+    + "- **Major:** sub loses the sign of a negative result\n- Slow on Windows.\n\n<!-- -->\n\n- Costs nothing to run.\n"
     + "- 2.adversary.1 (major): sub loses the sign of a negative result — still open: it could be carried as it is. Merged by hand as it is, "
     + `it goes into the plan branch unresolved and is listed in the plan's pull request.\n\n${ATTRIBUTION}\n`);
-  assert.equal(second, ["## Risk", "", ...open, "", "<!-- -->", "", "- Costs nothing to run.", "", retry, "", ATTRIBUTION, ""].join("\n"));
+  assert.equal(second, ["## Risk", "", ...open, "", "<!-- -->", "", "- Slow on Windows.", "", "- Costs nothing to run.", "", retry, "", ATTRIBUTION, ""].join("\n"));
 
   // A body that says all of it is not sent again at finish, and merging changes none of it.
   const edits = callKinds(env).filter((kind) => kind === "edit").length;
@@ -221,6 +222,11 @@ test("a body that still lists findings a later review cleared loses the list and
   assert.equal(publish(stale), "## Risk\n\nNothing known.\n");
   // A heading left over a list of nothing goes too.
   assert.equal(publish(`${STILL_OPEN}\n\nSlower on large inputs.\n`), "## Risk\n\nSlower on large inputs.\n");
+  // Lines a person attached to the list outlive it: a note under a finding, a
+  // bullet after it, and one set above it with no blank line under the sentence.
+  assert.equal(publish(`${STILL_OPEN}\n\n- **Major:** sub truncates large results\n  - Workaround: pass --safe.\n- Slow on Windows.\n`),
+    "## Risk\n\n- Workaround: pass --safe.\n- Slow on Windows.\n");
+  assert.equal(publish(`${STILL_OPEN}\n- Slow on Windows.\n- **Major:** sub truncates large results\n`), "## Risk\n\n- Slow on Windows.\n");
 });
 
 test("a spec's own Risk line says the finding alone, the same however the spec stands, without its id or the spec line it came from", () => {
