@@ -66,7 +66,8 @@ An item that asks for text in the pull request's description — a test plan, a
 list of checks for an operator, a rollout note — is `environmental`. No agent
 that writes code writes the description: it is written at publish, after this
 review, by a writer that reads the spec, and no change to the code would supply
-it.
+it. You are not shown a description, so never rule such an item
+`description-missing`, which is for a reader that was shown one.
 
 An item you rule `spec-requirement-missing` becomes a finding of its own, so do
 not also file one for it. An item you leave unruled keeps the spec waiting for a

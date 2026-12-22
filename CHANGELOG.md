@@ -2,7 +2,7 @@
 
 ## 0.14.17
 
-- A spec that asks for text in the pull request's description, such as a test plan or a rollout note, no longer has that counted as missing work and sent to a fixer that cannot write it. Reviewers treat it as written at publish, the agent that writes the description is told to write it, and Codex's re-check now reads the description like the other reviewers do.
+- A spec that asks for text in the pull request's description, such as a test plan or a rollout note, no longer has that counted as missing work and sent to a fixer that cannot write it. Reviewers treat it as written at publish, the agent that writes the description is told to write it, and Codex's re-check now reads the description like the other reviewers do. When a description exists and leaves the text out, that is raised as a finding about the pull request, answered by rewriting the description without spending a fix round.
 - On a plan branch, the findings still open in a spec's pull request are now one short list at the top of Risk: a single sentence saying where they go if the spec merges, then one line per finding with its severity and title. Finding ids and the advice on what to do with each finding are no longer in the description; whoever runs the ship still sees both in the terminal. A finding a later review cleared is removed from the list, and a finding is no longer listed twice after the ship carries it.
 - The plan's pull request lists carried findings the same way, grouped by spec, each with why it was left open.
 - Lines the ship adds under Risk now stay above a closing "Generated with" line instead of landing below it.

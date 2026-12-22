@@ -918,8 +918,12 @@ On a plan branch the readers can answer it instead. Every reader of a round —
 each lens, Codex, the adversary's fresh pass and every re-check — is handed the
 items the round reports left undone, its own candidate's and those of every
 earlier candidate that went unaccounted for, and rules on each:
-`spec-requirement-missing`, `environmental` or `out-of-scope`. An item any
-reader rules missing becomes an ordinary gating finding for the fixer. The
+`spec-requirement-missing`, `description-missing`, `environmental` or
+`out-of-scope`. An item any reader rules missing becomes an ordinary gating
+finding for the fixer. One ruled `description-missing` — text the spec asks for
+in the pull request's description, which a description the reader was shown
+leaves out — becomes a finding about the pull request, answered by a new
+description and never by a fixer. The
 settled review records the accounting, and `evaluate` drops the approval only
 when every item was ruled environmental or out-of-scope by every reader given
 it, the review is clean, verify passed, and CI passed or is not waited for. A
