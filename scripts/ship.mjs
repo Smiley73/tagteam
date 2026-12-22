@@ -989,16 +989,18 @@ function composeSent(ctx, id, text) {
  * GitHub after it went — and, when it does not say exactly that, sent again:
  * that live body composed with it, through an edit of the body alone and
  * nothing else. Never a full `publish`, which would push and wait for checks
- * again. True when the live body now says all of it, or there is nothing to say.
+ * again. True when the live body now says exactly that. With nothing owed it is
+ * still read on a plan branch, where it may list findings since cleared.
  */
 function resendBody(ctx, id, state, say) {
   const number = state.pr?.number;
   const owed = riskOwed(ctx, id);
   const lines = owedLines(owed);
-  if (!number || lines.length === 0) return true;
+  if (!number || (lines.length === 0 && !onPlanBranch(state, ctx.config))) return true;
   const live = pullRequestRecord(ctx, id, state);
   if (live.body === null) {
-    say.push(`Pull request #${number}'s body could not be read (${live.error}), so nothing shows it says under Risk: ${lines.join(" ")}`);
+    const unshown = lines.length > 0 ? `it says under Risk: ${lines.join(" ")}` : "it has stopped listing under Risk findings that are no longer open.";
+    say.push(`Pull request #${number}'s body could not be read (${live.error}), so nothing shows ${unshown}`);
     return false;
   }
   if (composeBody(live.body, owed) === live.body) return true;
@@ -1006,11 +1008,15 @@ function resendBody(ctx, id, state, say) {
   const edited = hub(ctx).editPr(number, { bodyFile: composeSent(ctx, id, live.body) });
   if (edited.status !== 0) {
     const why = firstLine(edited, "updating the pull request failed");
-    say.push(`Pull request #${number}'s body could not be sent again (${why}), so it does not yet say under Risk: ${(missing.length > 0 ? missing : lines).join(" ")}`);
+    const wrong = lines.length > 0 ? `does not yet say under Risk: ${(missing.length > 0 ? missing : lines).join(" ")}`
+      : "still lists under Risk findings that are no longer open.";
+    say.push(`Pull request #${number}'s body could not be sent again (${why}), so it ${wrong}`);
     return false;
   }
+  const relisted = owed.open.length > 0 ? "its findings still open now listed once under Risk as they stand."
+    : "no longer listing under Risk findings that are no longer open.";
   say.push(missing.length > 0 ? `Sent pull request #${number}'s body again, now saying under Risk: ${missing.join(" ")}`
-    : `Sent pull request #${number}'s body again, its findings still open now listed once under Risk as they stand.`);
+    : `Sent pull request #${number}'s body again, ${relisted}`);
   return true;
 }
 
@@ -9034,7 +9040,7 @@ function landAndMerge(ctx, id, state, say, planRoute, approvedPath) {
       // Nothing merges while the body on GitHub lacks a line the driver owes it.
       if (resendBody(ctx, id, readState(ctx, id), say)) return null;
       return {
-        stop: `${id}'s pull request does not yet say under Risk every line the ship writes there, and its body could not be sent `
+        stop: `${id}'s pull request does not yet say under Risk exactly what the ship writes there, and its body could not be sent `
           + "again, so nothing was merged. Run finish again once GitHub takes the edit."
       };
     },

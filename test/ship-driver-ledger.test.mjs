@@ -233,6 +233,29 @@ test("a body that still lists findings a later review cleared loses the list and
   }
 });
 
+test("finish takes a list of cleared findings out of the live body before it merges, though nothing is owed under Risk any more", () => {
+  const staged = stagePlan();
+  const { plan, env } = staged;
+  assert.equal(ship("start", plan, [], env).status, 0);
+  const { state } = driveToPublishable(staged, "01-a", "app.js", A_CHANGE, env);
+  assert.equal(ship("publish", plan, ["--spec", "01-a", "--title", "Ship 01-a", "--body", staged.body], env).status, 0);
+  // As a publish whose edit GitHub refused leaves it: the list an earlier
+  // candidate was sent with, and a review that now holds nothing open.
+  const stub = JSON.parse(fs.readFileSync(env.GH_STUB_STATE, "utf8"));
+  stub.pulls[0].body = `## Summary\nAdds sub.\n\n## Risk\n\n${STILL_OPEN}\n\n- **Major:** sub truncates large results\n`;
+  write(env.GH_STUB_STATE, stub);
+
+  const refused = ship("finish", plan, ["--spec", "01-a"], { ...env, GH_STUB_EDIT_FAILS: "1" });
+  assert.equal(refused.status, 0, refused.stderr);
+  assert.match(refused.json.ask, /could not be sent again, so nothing was merged/);
+  assert.match(refused.json.say.join("\n"), /so it still lists under Risk findings that are no longer open\./);
+  assert.equal(pullsOf(env)[0].state, "OPEN");
+
+  const finished = ship("finish", plan, ["--spec", "01-a"], env);
+  assert.equal(state().state, "merged", finished.stdout);
+  assert.equal(riskOf(env), "## Risk\n\nNothing known.\n");
+});
+
 test("a spec's own Risk line says the finding alone, the same however the spec stands, without its id or the spec line it came from", () => {
   const finding = { id: "2.adversary.1", severity: "major", scope: "code", file: "app.js", title: "sub loses the sign.", detail: "-1 - 1 gives 2" };
   const [accepted] = entriesOf("01-a", "a".repeat(40), [finding], new Set([finding.id]));
