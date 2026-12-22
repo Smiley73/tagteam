@@ -57,7 +57,7 @@ test("a spec merged by hand with a commit on top of the reviewed one is adopted 
 
   const ledger = readLedger(shipDir);
   assert.deepEqual(ledger.unreviewed.map((item) => [item.spec, item.pr, item.reviewedOid, item.headOid]), [["01-a", 1, reviewed, fix]]);
-  assert.match(planLines(ledger).join("\n"), new RegExp(`From 01-a:\\n- Pull request #1 was merged by hand at ${short(fix)}, 1 commit\\(s\\) on top of the reviewed commit ${short(reviewed)}; no review of the spec read it: ${short(fix)} \\(\`hand-\\d+\\.txt\`\\)\\.`));
+  assert.match(planLines(ledger).join("\n"), new RegExp(`\\*\\*From 01-a:\\*\\*\\n- Pull request #1 was merged by hand at ${short(fix)}, 1 commit\\(s\\) on top of the reviewed commit ${short(reviewed)}; no review of the spec read it: ${short(fix)} \\(\`hand-\\d+\\.txt\`\\)\\.`));
   assert.equal(trainOf(shipDir).route.tipOid, squash);
   fs.rmSync(dir, { recursive: true, force: true });
 });

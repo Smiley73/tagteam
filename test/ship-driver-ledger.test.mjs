@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { git, ship, write, outputOf, arriveAll, findings, stagePlan, pullsOf, factsFileOf, ghMergeByHand } from "./ship-stage.mjs";
+import { git, ship, write, outputOf, arriveAll, findings, stagePlan, pullsOf, factsFileOf, ghMergeByHand, driveToPublishable, callKinds, A_CHANGE } from "./ship-stage.mjs";
 import { driveToRecurrence } from "./ship-driver-shared.mjs";
 import { PLAN_BODY, landingRecordOf, planPullOf, stageClean, toDialog } from "./ship-plan-landing-shared.mjs";
-import { enterMerge, entriesOf, failingInPlan, pendingLine, readLedger } from "../scripts/lib/ledger.mjs";
+import { STILL_OPEN, enterMerge, entriesOf, failingInPlan, pendingLine, readLedger } from "../scripts/lib/ledger.mjs";
 
 // The Recurring question at collect, answered accept, and the re-check that
 // follows: the adversary finds nothing new and the carried finding stays open.
@@ -56,10 +56,17 @@ test("on a plan branch, an accept of major code findings on a spec nothing waits
   assert.deepEqual(JSON.parse(fs.readFileSync(factsFileOf(writer), "utf8")).notAddressed, [], "a finding the driver's Risk lines say was handed over to be said again");
   run("publish", ["--title", "Ship 01-a", "--body", staged.body]);
   const body = pullsOf(env)[0].body;
-  assert.match(body, /## Risk\n\n- 3\.correctness\.1 \(major\): sub truncates large results — a person accepted it open/);
-  assert.match(body, /\n- 2\.adversary\.1 \(major\): sub loses the sign of a negative result — a person accepted it open/);
   const retry = /^- The verify command `npm test` failed, then passed when run again on the same commit \([0-9a-f]{12}\)\.$/m.exec(body)?.[0];
   assert.ok(retry, body);
+  // The findings stand first under Risk, the shared sentence once above them
+  // and neither an id nor any advice on a line; the empty comment ends their
+  // list, so the retry line under it does not read as one more finding.
+  assert.equal(body.slice(body.indexOf("## Risk")), [
+    "## Risk", "", STILL_OPEN, "",
+    "- **Major:** sub truncates large results",
+    "- **Major:** sub loses the sign of a negative result",
+    "", "<!-- -->", "", retry, ""
+  ].join("\n"));
 
   const finished = run("finish");
   assert.equal(state().state, "merged", finished.stdout);
@@ -86,17 +93,17 @@ test("an accept the carry rule refuses records nothing, finish stops on the open
   assert.equal(state().accept, null);
 
   // The fixer's table left 2.adversary.1 not addressed, needing a person. The
-  // driver's own Risk line stands in for that row, so it says so — and does not
-  // tell the reader the merge is arranged, since the spec waits for a person.
+  // driver's own Risk line stands in for that row, and says the finding alone:
+  // the advice is the table's, which whoever runs the ship was shown at settle,
+  // and the body never tells its reader the merge is arranged.
+  assert.match(settle.json.say.join("\n"), /Not addressed: 2\.adversary\.1 \(needs a person\)/, "the person running the ship was not shown the advice the body leaves out");
   const writer = run("publish").json.dispatch[0];
-  assert.deepEqual(JSON.parse(fs.readFileSync(factsFileOf(writer), "utf8")).notAddressed, [], "a row the driver's Risk line says, recommendation included, was handed over to be said again");
+  assert.deepEqual(JSON.parse(fs.readFileSync(factsFileOf(writer), "utf8")).notAddressed, [], "a finding the driver's Risk line says was handed over to be said again");
   run("publish", ["--title", "Ship 01-a", "--body", staged.body]);
   const body = pullsOf(env)[0].body;
-  const waits = (finding, title) => new RegExp(`\\n- ${finding.replaceAll(".", "\\.")} \\(major\\): ${title} — a person accepted it open, but the spec does not merge on that alone: `
-    + "it needs a person\\. Merged by hand as it is, it goes into the plan branch unresolved and is listed in the plan's pull request\\.\\n");
-  assert.match(body, waits("2.adversary.1", "sub loses the sign of a negative result"), body);
-  assert.match(body, waits("3.correctness.1", "sub truncates large results"), body);
-  assert.doesNotMatch(body, /so it goes into the plan branch unresolved/, "the body says the merge is arranged for a spec that waits for a person");
+  assert.equal(body.slice(body.indexOf("## Risk")), [
+    "## Risk", "", STILL_OPEN, "", "- **Major:** sub truncates large results", "- **Major:** sub loses the sign of a negative result", ""
+  ].join("\n"));
 
   const finished = run("finish");
   assert.deepEqual(finished.json.blockers, ["review-open"]);
@@ -145,26 +152,88 @@ test("an accept still covering what is open is honoured when all that is left is
   assert.deepEqual(readLedger(shipDir).entries.map((entry) => [entry.id, entry.reason]), [["01-a:3.correctness.2", "accepted"]]);
 });
 
-test("a spec's own Risk line says the accept merges it, or else that it waits with the fixer table's advice for the finding", () => {
+const ATTRIBUTION = "🤖 Generated with [Claude Code](https://claude.com/claude-code)";
+const riskOf = (env) => pullsOf(env)[0].body.slice(pullsOf(env)[0].body.indexOf("## Risk"));
+
+test("the findings still open are one list at the top of Risk that each publish replaces, and a line added later stays above the attribution", () => {
+  const staged = stagePlan();
+  const { plan, repo, shipDir, env } = staged;
+  fs.writeFileSync(path.join(plan, "specs", "02-b.md"), "---\nid: 02-b\ndepends_on: []\nreviewers: []\n---\n\n## Outcome\nb works.\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "02-b stands alone");
+  git(repo, "push", "origin", "main");
+  const { run, state } = acceptAtCollect(staged);
+  const publish = (text) => {
+    fs.writeFileSync(staged.body, text);
+    run("publish", ["--title", "Ship 01-a", "--body", staged.body]);
+    return riskOf(env);
+  };
+  const open = [STILL_OPEN, "", "- **Major:** sub truncates large results", "- **Major:** sub loses the sign of a negative result"];
+
+  // Risk is the last section, opens with a list of the writer's own and ends
+  // with an attribution line: the findings go above all of it, and the empty
+  // comment keeps the writer's list from reading as more of them.
+  const first = publish(`## Summary\nAdds sub.\n\n## Risk\n\n- Costs nothing to run.\n\n${ATTRIBUTION}\n`);
+  assert.equal(first, ["## Risk", "", ...open, "", "<!-- -->", "", "- Costs nothing to run.", "", ATTRIBUTION, ""].join("\n"));
+
+  // A failure that passed when run again is disclosed after the pull request opened.
+  const rounds = path.join(shipDir, "01-a", "rounds");
+  const latest = String(Math.max(...fs.readdirSync(rounds).filter((name) => /^\d+$/.test(name)).map(Number)));
+  const oid = state().candidateOid;
+  write(path.join(rounds, latest, "retries", `verify-${oid.slice(0, 12)}.json`), {
+    kind: "verify", candidate: oid, failed: "npm test",
+    first: path.join(rounds, latest, "verify.json"), second: path.join(rounds, latest, "verify-retry.json"), result: "passed"
+  });
+  const retry = `- The verify command \`npm test\` failed, then passed when run again on the same commit (${oid.slice(0, 12)}).`;
+
+  // The next body is written from the live one, as a writer's is. Its list is
+  // out of date — one finding a later review cleared, one of the two open now —
+  // and it still holds a line in the form an earlier version wrote. What is sent
+  // has the heading once, exactly the findings open now, and neither leftover.
+  const second = publish(`## Summary\nAdds sub.\n\n## Risk\n\n${STILL_OPEN}\n\n- **Minor:** a finding a later review cleared\n`
+    + "- **Major:** sub loses the sign of a negative result\n\n<!-- -->\n\n- Costs nothing to run.\n"
+    + "- 2.adversary.1 (major): sub loses the sign of a negative result — still open: it could be carried as it is. Merged by hand as it is, "
+    + `it goes into the plan branch unresolved and is listed in the plan's pull request.\n\n${ATTRIBUTION}\n`);
+  assert.equal(second, ["## Risk", "", ...open, "", "<!-- -->", "", "- Costs nothing to run.", "", retry, "", ATTRIBUTION, ""].join("\n"));
+
+  // A body that says all of it is not sent again at finish, and merging changes none of it.
+  const edits = callKinds(env).filter((kind) => kind === "edit").length;
+  const finished = run("finish");
+  assert.equal(state().state, "merged", finished.stdout);
+  assert.equal(callKinds(env).filter((kind) => kind === "edit").length, edits, "finish sent a body again that already said every line");
+  assert.equal(riskOf(env), second);
+});
+
+test("a body that still lists findings a later review cleared loses the list and its heading at publish", () => {
+  const staged = stagePlan({ specs: 1 });
+  const { plan, env } = staged;
+  assert.equal(ship("start", plan, [], env).status, 0);
+  driveToPublishable(staged, "01-a", "app.js", A_CHANGE, env);
+  const publish = (risk) => {
+    fs.writeFileSync(staged.body, `## Summary\nAdds sub.\n\n## Risk\n\n${risk}`);
+    const sent = ship("publish", plan, ["--spec", "01-a", "--title", "Ship 01-a", "--body", staged.body], env);
+    assert.equal(sent.status, 0, sent.stderr);
+    return riskOf(env);
+  };
+  const stale = `${STILL_OPEN}\n\n- **Major:** sub truncates large results\n- **Minor:** no test for a negative result\n`;
+  assert.equal(publish(`${stale}\n<!-- -->\n\n- Slower on large inputs.\n\n${ATTRIBUTION}\n`), `## Risk\n\n- Slower on large inputs.\n\n${ATTRIBUTION}\n`);
+  // With nothing else under Risk the section says so, rather than standing empty.
+  assert.equal(publish(stale), "## Risk\n\nNothing known.\n");
+  // A heading left over a list of nothing goes too.
+  assert.equal(publish(`${STILL_OPEN}\n\nSlower on large inputs.\n`), "## Risk\n\nSlower on large inputs.\n");
+});
+
+test("a spec's own Risk line says the finding alone, the same however the spec stands, without its id or the spec line it came from", () => {
   const finding = { id: "2.adversary.1", severity: "major", scope: "code", file: "app.js", title: "sub loses the sign.", detail: "-1 - 1 gives 2" };
   const [accepted] = entriesOf("01-a", "a".repeat(40), [finding], new Set([finding.id]));
+  const [carried] = entriesOf("01-a", "a".repeat(40), [finding], new Set(), new Set([finding.id]));
   const [nobody] = entriesOf("01-a", "a".repeat(40), [{ ...finding, scope: "pull-request", file: "pr-body.md" }], new Set());
-  assert.equal(pendingLine(accepted, { merges: true, recommendation: "accept" }),
-    "- 2.adversary.1 (major): sub loses the sign — a person accepted it open, so it goes into the plan branch unresolved and is listed in the plan's pull request.");
-  assert.equal(pendingLine(accepted, { merges: false, recommendation: "needs a person" }),
-    "- 2.adversary.1 (major): sub loses the sign — a person accepted it open, but the spec does not merge on that alone: it needs a person. "
-    + "Merged by hand as it is, it goes into the plan branch unresolved and is listed in the plan's pull request.");
-  assert.equal(pendingLine(nobody, { merges: false, recommendation: "re-plan" }),
-    "- 2.adversary.1 (major, about the pull request): sub loses the sign — still open: the plan needs re-planning. "
-    + "Merged by hand as it is, it goes into the plan branch unresolved and is listed in the plan's pull request.");
-  const [disclosed] = entriesOf("01-a", "a".repeat(40), [{ ...finding, scope: "history", file: null }], new Set(), new Set(), true);
-  assert.equal(disclosed.reason, "disclosed");
-  assert.equal(pendingLine(disclosed, { merges: true, recommendation: "accept" }),
-    "- 2.adversary.1 (major, about the commit history): sub loses the sign — it is about the pull request's text or the commit history, which no fixer can change, "
-    + "so it goes into the plan branch unresolved and is listed in the plan's pull request.");
-  assert.equal(pendingLine(nobody, { merges: false, recommendation: "carry" }),
-    "- 2.adversary.1 (major, about the pull request): sub loses the sign — still open: it could be carried as it is. "
-    + "Merged by hand as it is, it goes into the plan branch unresolved and is listed in the plan's pull request.");
+  for (const entry of [accepted, carried, nobody]) assert.equal(pendingLine(entry), "- **Major:** sub loses the sign");
+  // An unfinished line of the spec that a reader ruled missing is titled by the
+  // line's id and text; the id is the ship's, not the reader's.
+  const [item] = entriesOf("01-a", "a".repeat(40), [{ ...finding, id: "1.item:1.4", severity: "minor", title: "line:done.6: The teardown guide\n  names both guards." }], new Set());
+  assert.equal(item.finding, "1.item:1.4", "the ledger lost the id the description leaves out");
+  assert.equal(pendingLine(item), "- **Minor:** The teardown guide names both guards");
 });
 
 test("the plan's pull request lists every ledger entry and every retry disclosure under Risk, and retries are never entries", () => {
@@ -186,10 +255,10 @@ test("the plan's pull request lists every ledger entry and every retry disclosur
   assert.ok(body.startsWith(PLAN_BODY.split("## Risk")[0]), body);
   assert.equal(body.slice(body.indexOf("## Risk")), [
     "## Risk", "",
-    "From 01-a:",
-    "- 2.adversary.1 (major): sub loses the sign — a person accepted it open.",
-    "From 02-b:",
-    "- 1.correctness.1 (major): twice of a string — it was open when the pull request was merged by hand.",
+    "**From 01-a:**", "",
+    "- **Major:** sub loses the sign. A person accepted it open.", "",
+    "**From 02-b:**", "",
+    "- **Major:** twice of a string. It was open when the pull request was merged by hand.",
     retry, ""
   ].join("\n"));
   fs.rmSync(staged.dir, { recursive: true, force: true });

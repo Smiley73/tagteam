@@ -364,7 +364,7 @@ test("the ledger keeps an acceptance plan-wide: written twice it adds nothing, a
   assert.deepEqual([ledger.acceptedCommands, ledger.acceptedChecks], [[{ spec: "plan-fix-1", command: "npm test" }], [{ spec: "plan-fix-1", name: "lint" }]]);
   enterMerge(shipDir, "02-b", { entries: [], retries: ["a retry line"] });
   assert.deepEqual(readLedger(shipDir).acceptedCommands, ledger.acceptedCommands, "a merge after the acceptance dropped it");
-  assert.deepEqual(planLines(readLedger(shipDir)), ["From 02-b:", "a retry line"], "an accepted entry was said as a finding a spec carried");
+  assert.deepEqual(planLines(readLedger(shipDir)), ["**From 02-b:**", "a retry line"], "an accepted entry was said as a finding a spec carried");
 });
 
 test("checks on the plan's pull request count as failing unless every name that failed is one a person accepted", () => {

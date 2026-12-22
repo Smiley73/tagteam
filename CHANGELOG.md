@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.17
+
+- A spec that asks for text in the pull request's description, such as a test plan or a rollout note, no longer has that counted as missing work and sent to a fixer that cannot write it. Reviewers treat it as written at publish, the agent that writes the description is told to write it, and Codex's re-check now reads the description like the other reviewers do.
+- On a plan branch, the findings still open in a spec's pull request are now one short list at the top of Risk: a single sentence saying where they go if the spec merges, then one line per finding with its severity and title. Finding ids and the advice on what to do with each finding are no longer in the description; whoever runs the ship still sees both in the terminal. A finding a later review cleared is removed from the list, and a finding is no longer listed twice after the ship carries it.
+- The plan's pull request lists carried findings the same way, grouped by spec, each with why it was left open.
+- Lines the ship adds under Risk now stay above a closing "Generated with" line instead of landing below it.
+
 ## 0.14.16
 
 - `/tagteam:review` reviews the current branch, or one pull request of this repository, with the lenses you choose and the adversary, plus Codex when it is on. It needs no plan, asks what the change is for when the pull request or the commits say too little, and ends at a short report with a record under `.tagteam/reviews/`. It sends nothing to GitHub unless you choose to push fixes to a pull request or post its findings.

@@ -113,6 +113,21 @@ and the reason one sentence.
 - `out-of-scope` — this candidate owes nothing more for it: the spec does not
   ask for it, another spec owns it, or it has since been done.
 
+An item that asks for text in the pull request's description — a test plan, a
+list of checks for an operator, a rollout note — is judged against the
+description your dispatch names and never against the code, and is never
+`spec-requirement-missing`: no agent that writes code writes the description,
+so the finding that ruling makes would go to a fixer that cannot reach it. Where
+a description says what the item asks for, rule it `out-of-scope`: it has since
+been done. Otherwise rule it `environmental`: where your dispatch names no
+description, it is written at publish, after this re-check; where one is there
+and leaves the text out, say that in your reason.
+
+A finding you are judging that asks for such text is judged the same way:
+resolved where a description says it, and resolved where there is none yet, with
+that as the evidence. It stands only where a description is there and leaves the
+text out.
+
 An item you rule `spec-requirement-missing` becomes a finding of its own, so do
 not also raise it anywhere else. An item you leave unruled keeps the spec
 waiting for a person. Given no items file, or one whose list is empty, write

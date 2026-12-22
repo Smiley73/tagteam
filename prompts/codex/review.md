@@ -62,6 +62,12 @@ one sentence.
 - `out-of-scope` — this candidate owes nothing more for it: the spec does not
   ask for it, another spec owns it, or it has since been done.
 
+An item that asks for text in the pull request's description — a test plan, a
+list of checks for an operator, a rollout note — is `environmental`. No agent
+that writes code writes the description: it is written at publish, after this
+review, by a writer that reads the spec, and no change to the code would supply
+it.
+
 An item you rule `spec-requirement-missing` becomes a finding of its own, so do
 not also file one for it. An item you leave unruled keeps the spec waiting for a
 person. When the list is empty, write `rulings` as `[]` — never omit it.

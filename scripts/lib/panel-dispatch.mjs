@@ -227,8 +227,14 @@ export function recheckDispatch(ctx, target, oid, lens, inputs, brief, job, pull
   };
 }
 
-// `resend` as in `codexReviewDispatch`.
-export function codexRecheckDispatch(ctx, target, oid, input, job, { declinedReport = null, outDir = null, resend = false } = {}) {
+// What a Codex re-check is told when there is no pull request and no body
+// written for one: its template always says where the description stands.
+const NO_PULL_REQUEST = "None: no pull request exists yet, and no description has been written for one.";
+
+// `resend` as in `codexReviewDispatch`. `pullRequest` is the lines the other
+// re-check readers are given about the published description and the one about
+// to be published, so that Codex judges what asks for text there against it too.
+export function codexRecheckDispatch(ctx, target, oid, input, job, { declinedReport = null, outDir = null, resend = false, pullRequest = [] } = {}) {
   const { dir, items } = target;
   const diff = path.join(dir, "review.diff");
   const out = path.join(outDir ?? path.join(dir, "recheck"), "codex.json");
@@ -242,7 +248,7 @@ export function codexRecheckDispatch(ctx, target, oid, input, job, { declinedRep
   const prepared = writeCodexCommand(codexWithDiff(dir, form.onDisk, {
     plugin: PLUGIN,
     ...request,
-    vars: { CANDIDATE: oid, CONVENTIONS: conventionsPath(ctx) },
+    vars: { CANDIDATE: oid, CONVENTIONS: conventionsPath(ctx), PULL_REQUEST: pullRequest.length > 0 ? pullRequest.join("\n") : NO_PULL_REQUEST },
     schema: "recheck.schema.json",
     out,
     model: job.model,

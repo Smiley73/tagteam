@@ -55,7 +55,7 @@ import {
 import { findingRound, isPullRequestFinding } from "./collect-findings.mjs";
 import { awaitedByUnmerged, carryEligible, carryRefusal, carrying, mergesWithOpenFindings, onPlanBranch, recommendation } from "./lib/carry.mjs";
 import {
-  ACCEPTED_EMPTY, acceptedChecksIn, acceptedCommandsIn, enterAcceptance, enterMerge, entriesOf, failingInPlan, pendingLine, planLines, readLedger
+  ACCEPTED_EMPTY, STILL_OPEN, acceptedChecksIn, acceptedCommandsIn, enterAcceptance, enterMerge, entriesOf, failingInPlan, isPendingLine, pendingLine, planLines, readLedger
 } from "./lib/ledger.mjs";
 import { churnLines, churnSignal, looseLines, looseSignal } from "./lib/churn.mjs";
 import { REDESIGN_BRIEFS, fileHistory, redesignAsk, redesignFiles, renderBrief } from "./lib/redesign.mjs";
@@ -622,7 +622,7 @@ function pullRequestLines(ctx, id, state) {
 function unsentDraft(ctx, id, record) {
   const draft = prBodyPath(ctx, id);
   if (!exists(draft)) return null;
-  const text = composeBody(fs.readFileSync(draft, "utf8"), riskLines(ctx, id));
+  const text = composeBody(fs.readFileSync(draft, "utf8"), riskOwed(ctx, id));
   return record.body === null || text.trim() !== record.body.trim() ? draft : null;
 }
 
@@ -684,20 +684,27 @@ const retryOf = (ctx, id, kind, candidate, base = null) =>
 const firstFailed = (verify) => (verify?.commands ?? []).find((command) => command.status === "failed") ?? null;
 
 /**
- * The lines the driver itself writes under `## Risk` in this spec's pull
- * request: the one place that decides what they are. One per finding the spec
- * would carry into the plan branch open if it merged now, one per failure
- * that passed when it was run again on the same commit, one per command that
- * fails without the change too, and — for the dependency
- * unit — one per upgrade it did not make.
+ * What the driver itself writes under `## Risk` in this spec's pull request: the
+ * one place that decides it. `open` is one line per finding the spec would carry
+ * into the plan branch open if it merged now, which stand together under
+ * `STILL_OPEN` at the top of the section and are replaced as a whole. `lines`
+ * are added once each and stay: one per failure that passed when it was run
+ * again on the same commit, one per command that fails without the change too,
+ * and — for the dependency unit — one per upgrade it did not make.
  */
-function riskLines(ctx, id) {
+function riskOwed(ctx, id) {
   const state = readState(ctx, id);
-  return [
-    ...pendingLines(ctx, id, state), ...retryLines(ctx, id, state.base), ...failsWithoutLines(ctx, id, state),
-    ...(isDependencyId(id) ? disclosureLines(readAudit(ctx.shipDir)) : [])
-  ];
+  return {
+    open: pendingLines(ctx, id, state),
+    lines: [
+      ...retryLines(ctx, id, state.base), ...failsWithoutLines(ctx, id, state),
+      ...(isDependencyId(id) ? disclosureLines(readAudit(ctx.shipDir)) : [])
+    ]
+  };
 }
+
+// Every line of `owed` as the body carries it, the heading of the open findings included.
+const owedLines = ({ open = [], lines = [] }) => [...(open.length > 0 ? [STILL_OPEN, ...open] : []), ...lines];
 
 // One line for each command the current candidate's gate found failing on the
 // base too, and one for each failing check that failed at the same step there,
@@ -712,21 +719,14 @@ const failsWithoutLines = (ctx, id, state) => [
 
 /**
  * The line for each finding this spec would carry into the plan branch open if
- * it merged now. It stands in for the fixer table's not-addressed row — `publish`
- * hands a row over only where no line says its finding — so it says what the row
- * says: that the spec merges on the accept in its gate state, or else that it
- * waits for a person, with the row's recommendation, judged as `tableOf` judges it.
+ * it merged now: the finding alone. Whether the spec merges on a person's accept
+ * or the ship's carry, or waits for a person, is said where whoever runs the
+ * ship reads it — by `fix`, `settle` and `finish`, and in the fixer's table —
+ * and not in the pull request, where it changed the line once `finish` recorded
+ * a carry and the body then said the finding twice.
  */
 function pendingLines(ctx, id, state) {
-  const standing = planStanding(ctx, id, state);
-  if (!standing || standing.entries.length === 0) return [];
-  const facts = carryFacts(ctx, id);
-  const goalConflict = exists(goalConflictPath(ctx, id));
-  return standing.entries.map((entry, index) => {
-    const finding = standing.open[index];
-    const advice = recommendation(finding, { addressed: false, goalConflict, eligible: carryEligible(finding, facts), carry: carrying(state, ctx.config) });
-    return pendingLine(entry, { merges: standing.merges, recommendation: advice });
-  });
+  return (planStanding(ctx, id, state)?.entries ?? []).map((entry) => pendingLine(entry));
 }
 
 function retryLines(ctx, id, base) {
@@ -877,21 +877,89 @@ function unsaid(text, lines) {
   return lines.filter((line) => !said.includes(line));
 }
 
-// `text` with each of `lines` it does not hold yet under its `## Risk` heading:
-// in place of a section that says only that nothing is known, which a disclosure
-// contradicts; after whatever else the section says; or in a section of its own
-// at the end when there is none. A line already there is not added twice, so a
-// sent body composes to itself.
-function composeBody(text, lines) {
-  const missing = unsaid(text, lines);
-  if (missing.length === 0) return text;
-  const block = missing.join("\n");
+// An empty comment is what ends a list in Markdown: without it the section's
+// own first list would read as more findings still open.
+const LIST_BREAK = "<!-- -->";
+const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
+// A line the driver wrote for an open finding before 0.14.17, one for each
+// finding with where it goes said on every one. Taken out wherever it is met, so
+// that a body sent by an earlier version does not keep both forms.
+const EARLIER_OPEN = /^- \S+ \((?:blocking|major|minor|nit)[^)]*\): .* it goes into the plan branch unresolved and is listed in the plan's pull request\.$/;
+
+// How the `STILL_OPEN` paragraph begins, which is what it is known by: a person
+// may have reworded or rewrapped the rest of it.
+const OPEN_HEADING = STILL_OPEN.slice(0, STILL_OPEN.indexOf(".**"));
+
+// A `## Risk` section's text without the open findings the driver wrote into it
+// — the `STILL_OPEN` paragraph, the list under it and the comment that ends the
+// list — and what was taken out: each finding line, and whether it was all one
+// block in the form `composeBody` writes.
+function splitOpen(said) {
+  const lines = said.split(/\r?\n/);
+  const blank = (at) => lines[at].trim() === "";
+  const rest = [];
+  const open = [];
+  let blocks = 0;
+  let earlier = false;
+  for (let at = 0; at < lines.length;) {
+    if (EARLIER_OPEN.test(lines[at])) {
+      earlier = true;
+      at += 1;
+    } else if (!lines[at].startsWith(OPEN_HEADING)) {
+      rest.push(lines[at]);
+      at += 1;
+    } else {
+      blocks += 1;
+      while (at < lines.length && !blank(at)) at += 1;
+      for (;;) {
+        let next = at;
+        while (next < lines.length && blank(next)) next += 1;
+        const ends = next < lines.length && lines[next].trim() === LIST_BREAK;
+        if (!ends && !(next < lines.length && isPendingLine(lines[next]))) break;
+        at = next;
+        while (at < lines.length && !blank(at)) {
+          if (isPendingLine(lines[at])) open.push(lines[at].trim());
+          at += 1;
+        }
+        if (ends) break;
+      }
+    }
+  }
+  return { rest: rest.join("\n").replace(/\n{3,}/g, "\n\n").trim(), open, whole: !earlier && blocks === (open.length > 0 ? 1 : 0) };
+}
+
+// Whether `text` lists under `## Risk` exactly the findings `open`, once, and
+// nothing where there are none.
+function saysOpen(text, open) {
   const section = riskSection(text);
-  if (!section) return `${text.trimEnd()}\n\n## Risk\n\n${block}\n`;
-  const { start, end, last } = section;
-  const said = text.slice(start, end).trim();
-  const body = said === "" || NOTHING_KNOWN.test(said) ? block : `${said}\n\n${block}`;
-  return `${text.slice(0, start)}\n\n${body}\n${last ? "" : `\n${text.slice(end)}`}`;
+  const said = splitOpen(section ? text.slice(section.start, section.end) : "");
+  return said.whole && said.open.length === open.length && said.open.every((line, at) => line === open[at]);
+}
+
+// `text` with what the driver owes it under its `## Risk` heading, in a section
+// of its own at the end when it has none. The `open` findings stand first, under
+// `STILL_OPEN`, and replace whatever findings the body listed there before, so
+// that one a re-review cleared goes and the heading is neither repeated nor left
+// over a list of nothing. Each of `lines` it does not hold yet comes after
+// whatever else the section says, a line that is not a list item as a paragraph
+// of its own — but above an attribution line that ends the body, which stays
+// last. Either replaces a section that says only that nothing is known, which a
+// disclosure contradicts. A body that already says all of it is returned as it
+// is, so a sent body composes to itself.
+function composeBody(text, { open = [], lines = [] }) {
+  const missing = unsaid(text, lines);
+  if (missing.length === 0 && saysOpen(text, open)) return text;
+  const whole = riskSection(text) ? text : `${text.trimEnd()}\n\n## Risk\n`;
+  const { start, end, last } = riskSection(whole);
+  let { rest } = splitOpen(whole.slice(start, end));
+  const attribution = last ? /(?:^|\n)🤖[^\n]*$/.exec(rest) : null;
+  if (attribution) rest = rest.slice(0, attribution.index).trim();
+  if (NOTHING_KNOWN.test(rest) && open.length + missing.length > 0) rest = "";
+  const added = missing.map((line) => (LIST_ITEM.test(line) ? line : `\n${line}\n`)).join("\n").trim();
+  const after = [rest, added].find(Boolean) ?? "";
+  const first = open.length > 0 ? `${STILL_OPEN}\n\n${open.join("\n")}${LIST_ITEM.test(after) ? `\n\n${LIST_BREAK}` : ""}` : "";
+  const body = [first, rest, added].filter(Boolean).join("\n\n") || "Nothing known.";
+  return `${whole.slice(0, start)}\n\n${body}\n${attribution ? `\n${attribution[0].trim()}\n` : ""}${last ? "" : `\n${whole.slice(end)}`}`;
 }
 
 // The body as it is sent, written beside the orchestrator's file, which is left
@@ -899,36 +967,38 @@ function composeBody(text, lines) {
 const sentBodyPath = (ctx, id) => path.join(specDir(ctx, id), "pr-body.sent.md");
 
 function composeSent(ctx, id, text) {
-  fs.writeFileSync(sentBodyPath(ctx, id), composeBody(text, riskLines(ctx, id)), { mode: 0o600 });
+  fs.writeFileSync(sentBodyPath(ctx, id), composeBody(text, riskOwed(ctx, id)), { mode: 0o600 });
   return sentBodyPath(ctx, id);
 }
 
 /**
- * The live body on GitHub, checked for every line the driver owes it under
- * `## Risk` — never what this run remembers sending, since a person can edit a
- * line out on GitHub after it went — and, when one is missing, sent again: that
- * live body with the missing lines added, through an edit of the body alone and
+ * The live body on GitHub, checked for what the driver owes it under `## Risk`
+ * — never what this run remembers sending, since a person can edit a line out on
+ * GitHub after it went — and, when it does not say exactly that, sent again:
+ * that live body composed with it, through an edit of the body alone and
  * nothing else. Never a full `publish`, which would push and wait for checks
- * again. True when the live body now says every line, or there is none to say.
+ * again. True when the live body now says all of it, or there is nothing to say.
  */
 function resendBody(ctx, id, state, say) {
   const number = state.pr?.number;
-  const lines = riskLines(ctx, id);
+  const owed = riskOwed(ctx, id);
+  const lines = owedLines(owed);
   if (!number || lines.length === 0) return true;
   const live = pullRequestRecord(ctx, id, state);
   if (live.body === null) {
     say.push(`Pull request #${number}'s body could not be read (${live.error}), so nothing shows it says under Risk: ${lines.join(" ")}`);
     return false;
   }
+  if (composeBody(live.body, owed) === live.body) return true;
   const missing = unsaid(live.body, lines);
-  if (missing.length === 0) return true;
   const edited = hub(ctx).editPr(number, { bodyFile: composeSent(ctx, id, live.body) });
   if (edited.status !== 0) {
     const why = firstLine(edited, "updating the pull request failed");
-    say.push(`Pull request #${number}'s body could not be sent again (${why}), so it does not yet say under Risk: ${missing.join(" ")}`);
+    say.push(`Pull request #${number}'s body could not be sent again (${why}), so it does not yet say under Risk: ${(missing.length > 0 ? missing : lines).join(" ")}`);
     return false;
   }
-  say.push(`Sent pull request #${number}'s body again, now saying under Risk: ${missing.join(" ")}`);
+  say.push(missing.length > 0 ? `Sent pull request #${number}'s body again, now saying under Risk: ${missing.join(" ")}`
+    : `Sent pull request #${number}'s body again, its findings still open now listed once under Risk as they stand.`);
   return true;
 }
 
@@ -5451,7 +5521,7 @@ function recheckSetDispatch(ctx, spec, state, where, reader, resolved, pr, { res
   }
   if (reader.role === "codex-recheck") {
     return codexRecheckDispatch(ctx, specTarget(ctx, spec, where.round, where.items), state.candidateOid, reader.input, job,
-      { declinedReport: where.given?.declined?.report ?? null, outDir: where.dir, resend });
+      { declinedReport: where.given?.declined?.report ?? null, outDir: where.dir, resend, pullRequest: pr.lines });
   }
   if (reader.lens === "adversary") {
     return recheckDispatch(ctx, specTarget(ctx, spec, where.round, where.items), state.candidateOid, "adversary", reader.inputs, null, job, [...pr.lines, ...lines], where.dir);
@@ -5704,8 +5774,10 @@ function writerProblems(bodyFile, titleFile, sentAt) {
 }
 
 // The latest fixer tables' not-addressed rows, once each, while they judged this
-// candidate — less those the driver's own Risk lines already say, with the
-// row's recommendation (`pendingLines`), since a finding is said once in a body.
+// candidate — less those the driver's own Risk lines already say
+// (`pendingLines`), since a finding is said once in a body. Such a line leaves
+// the row's recommendation out: it is advice to whoever runs the ship, who reads
+// it in the fixer's table as `settle` prints it and in `fix-outcomes.json`.
 function notAddressedRows(ctx, id, state) {
   const saved = readJson(fixOutcomesPath(ctx, id), null);
   const said = new Set((planStanding(ctx, id, state)?.entries ?? []).map((entry) => entry.finding));
@@ -5754,7 +5826,7 @@ function bodyWriterFacts(ctx, id, state) {
     settled: settledLines(ctx, id, state),
     notAddressed: notAddressedRows(ctx, id, state),
     spent,
-    driverRiskLines: riskLines(ctx, id),
+    driverRiskLines: owedLines(riskOwed(ctx, id)),
     livePullRequest: live.path,
     ...(live.error ? { livePullRequestError: live.error } : {}),
     draft: unsentDraft(ctx, id, live)
@@ -7338,10 +7410,13 @@ const landsAsLine = (landsAs) => `This plan lands as version ${landsAs}.`;
 // beside the orchestrator's file, which is left as it was written.
 function sentBody(ctx, text, tip) {
   const landsAs = landsAsOf(ctx, tip);
-  let composed = composeBody(text, [
-    ...planLines(readLedger(ctx.shipDir)), ...acceptedRecords(ctx).map(acceptedLine),
-    ...passedReruns(wholePlanChecks(ctx)).map((entry) => `- The verify command ${rerunPassedLine(entry)}`)
-  ]);
+  // The ledger's groups come last: a line after them would read as one more
+  // line from the last spec named.
+  let composed = composeBody(text, { lines: [
+    ...acceptedRecords(ctx).map(acceptedLine),
+    ...passedReruns(wholePlanChecks(ctx)).map((entry) => `- The verify command ${rerunPassedLine(entry)}`),
+    ...planLines(readLedger(ctx.shipDir))
+  ] });
   if (landsAs) {
     const line = landsAsLine(landsAs);
     const summary = /^## Summary[ \t]*\r?$/m.exec(composed);

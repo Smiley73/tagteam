@@ -153,6 +153,15 @@ one sentence.
 - `out-of-scope` — this candidate owes nothing more for it: the spec does not
   ask for it, another spec owns it, or it has since been done.
 
+An item that asks for text in the pull request's description — a test plan, a
+list of checks for an operator, a rollout note — is never
+`spec-requirement-missing`: no agent that writes code writes the description,
+so the finding that ruling makes would go to a fixer that cannot reach it. Rule
+it `out-of-scope` where your dispatch names a description that says what it
+asks for, and `environmental` otherwise: the description is written at publish.
+Where your dispatch names a description that leaves the text out, also file a
+finding of your own for that, with `scope` `pull-request`.
+
 An item you rule `spec-requirement-missing` becomes a finding of its own, so do
 not also file one for it. An item you leave unruled keeps the spec waiting for
 a person. Given no items file, or one whose list is empty, write `rulings` as

@@ -108,52 +108,51 @@ export function enterAcceptance(shipDir, unit, { entries = [], entryIds = [], co
   fs.renameSync(`${file}.tmp`, file);
 }
 
+// Why an entry was left open, as the plan's pull request says it after the finding.
 const REASONS = {
-  accepted: "a person accepted it open",
-  [ACCEPTED_EMPTY]: "a person accepted it as it stands, after the implementer sent to fix it changed nothing twice",
-  disclosed: "it is about the pull request's text or the commit history, which no fixer can change",
-  carried: "the ship carried it open, as this repository's carrying setting allows",
-  "merged-by-hand": "it was open when the pull request was merged by hand"
+  accepted: "A person accepted it open.",
+  [ACCEPTED_EMPTY]: "A person accepted it as it stands, after the implementer sent to fix it changed nothing twice.",
+  disclosed: "It is about the pull request's text or the commit history, which no fixer can change.",
+  carried: "The ship carried it open, as this repository's carrying setting allows.",
+  "merged-by-hand": "It was open when the pull request was merged by hand."
 };
 
-// The fixer table's recommendation for a row it left not addressed, said as the
-// row is said under `## Risk`: in words, as advice to a person.
-const ADVICE = {
-  "needs a person": "it needs a person",
-  "re-plan": "the plan needs re-planning",
-  carry: "it could be carried as it is",
-  accept: "it could be accepted as it is"
-};
+const SEVERITY = { blocking: "Blocking", major: "Major", minor: "Minor", nit: "Nit" };
 
-// The finding as the fixer table gives it: its id, its severity and a short
-// title, so that a finding never appears in two formats.
+// The finding as a pull request says it: its severity and a short title. Its id
+// stays in the ship's records and in what the ship prints, and so does the
+// `line:done.3:` an unfinished line of the spec is named by there: neither tells
+// a reader of the pull request anything.
 function describe(entry) {
-  const about = { "pull-request": ", about the pull request", history: ", about the commit history" }[entry.scope] ?? "";
-  const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/\.$/, "");
-  return `${entry.finding} (${entry.severity}${about}): ${title}`;
+  const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/^line:[\w-]+\.\d+:\s*/, "").replace(/\.$/, "");
+  return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${title}`;
 }
 
 /**
- * One line under `## Risk` in the plan's pull request for an entry: the finding
- * as the fixer table gives it, and why it was left open.
+ * One line under `## Risk` in the plan's pull request for an entry: the finding,
+ * and why it was left open.
  */
 export function entryLine(entry) {
-  return `- ${describe(entry)} — ${REASONS[entry.reason]}.`;
+  return `${describe(entry)}. ${REASONS[entry.reason]}`;
 }
 
 /**
- * The line in a spec's own body for an entry it would make if it merged now. It
- * stands in for the fixer table's not-addressed row, so it says what that row
- * says: when the spec `merges` on a person's accept or the ship's carry, that it
- * does; otherwise that the spec waits for a person, with the row's
- * `recommendation` as the advice — a reader of the pull request must not take
- * the merge as arranged.
+ * What stands once above the findings a spec's own body lists as open, and so
+ * is not said on each of them: where they go if the spec merges.
  */
-export function pendingLine(entry, { merges, recommendation }) {
-  const carried = "it goes into the plan branch unresolved and is listed in the plan's pull request";
-  if (merges) return `- ${describe(entry)} — ${REASONS[entry.reason]}, so ${carried}.`;
-  const status = entry.reason === "accepted" ? "a person accepted it open, but the spec does not merge on that alone" : "still open";
-  return `- ${describe(entry)} — ${status}: ${ADVICE[recommendation]}. Merged by hand as it is, ${carried}.`;
+export const STILL_OPEN = "**Still open from review.** If this merges, these are also listed in the plan's pull request.";
+
+/** Whether `line` is one `pendingLine` wrote. */
+export const isPendingLine = (line) => /^- \*\*(?:Blocking|Major|Minor|Nit):\*\* /.test(line);
+
+/**
+ * The line in a spec's own body, under `STILL_OPEN`, for an entry it would make
+ * if it merged now. It says the finding and nothing about how the spec stands —
+ * whether a person accepted it, whether the ship carries it — so the line is the
+ * same before and after `finish` records a carry, and is never said twice.
+ */
+export function pendingLine(entry) {
+  return describe(entry);
 }
 
 const short = (oid) => String(oid).slice(0, 12);
@@ -174,14 +173,14 @@ export function unreviewedLine({ pr, reviewedOid, headOid, commits }) {
 /**
  * The plan pull request's lines under `## Risk`: every entry, every retry
  * disclosure and every commit merged unreviewed, grouped by the spec they came
- * from, in the order specs merged.
+ * from, in the order specs merged. A group is a heading line and its list.
  */
 export function planLines({ entries, retries, unreviewed = [] }) {
   // What a person accepted is said once, with the reasons, by the acceptance's own lines.
   entries = entries.filter((entry) => entry.reason !== ACCEPTED_EMPTY);
   const specs = [...new Set([...entries, ...retries, ...unreviewed].map((item) => item.spec))];
   return specs.flatMap((spec) => [
-    `From ${spec}:`,
+    `**From ${spec}:**`,
     ...unreviewed.filter((item) => item.spec === spec).map((item) => unreviewedLine(item)),
     ...entries.filter((entry) => entry.spec === spec).map((entry) => entryLine(entry)),
     ...retries.filter((retry) => retry.spec === spec).map((retry) => retry.line)
