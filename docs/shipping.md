@@ -262,12 +262,15 @@ On a plan branch that last stop can clear without you. Every reader of the
 change rules on each thing the agent said it left undone: something the spec
 still needs, something the agent could not do where it ran, or something this
 change does not owe. One the readers say the spec still needs goes back for a
-fix like any other finding. When all of them are the other two kinds, and the
-review, verify and checks are clean, the spec merges into the plan branch and
-its pull request names what was left under Risk. A commit made by hand,
-with no agent to ask for a report, still waits, and so does everything that
-merges straight into the base. An agent that leaves a report the run cannot use
-is sent back for it once, and a person decides if that fails too.
+fix like any other finding. Text the spec asks for in the pull request's
+description, which the description leaves out, is instead a finding about the
+pull request: it is answered by rewriting the description, with no fixer and no
+fix round. When all of them are things the agent could not do or the change does
+not owe, and the review, verify and checks are clean, the spec merges into the
+plan branch and its pull request names what was left under Risk. A commit made
+by hand, with no agent to ask for a report, still waits, and so does everything
+that merges straight into the base. An agent that leaves a report the run cannot
+use is sent back for it once, and a person decides if that fails too.
 
 You can also merge a spec's pull request into the plan branch yourself, after
 pushing commits of your own on top of the reviewed commit, for instance to fix
