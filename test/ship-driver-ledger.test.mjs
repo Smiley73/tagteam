@@ -208,6 +208,29 @@ test("the findings still open are one list at the top of Risk that each publish 
   assert.equal(riskOf(env), second);
 });
 
+test("finish sends a live body again that says every line owed and lists a cleared finding besides, before it merges", () => {
+  const staged = stagePlan();
+  const { plan, repo, env } = staged;
+  fs.writeFileSync(path.join(plan, "specs", "02-b.md"), "---\nid: 02-b\ndepends_on: []\nreviewers: []\n---\n\n## Outcome\nb works.\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "02-b stands alone");
+  git(repo, "push", "origin", "main");
+  const { run, state } = acceptAtCollect(staged);
+  fs.writeFileSync(staged.body, "## Summary\nAdds sub.\n\n## Risk\n\nNothing known.\n");
+  run("publish", ["--title", "Ship 01-a", "--body", staged.body]);
+  const sent = riskOf(env);
+  const stub = JSON.parse(fs.readFileSync(env.GH_STUB_STATE, "utf8"));
+  stub.pulls[0].body = `${stub.pulls[0].body.trimEnd()}\n- **Minor:** a finding a later review cleared\n`;
+  write(env.GH_STUB_STATE, stub);
+
+  const before = callKinds(env).length;
+  const finished = run("finish");
+  assert.equal(state().state, "merged", finished.stdout);
+  assert.deepEqual(callKinds(env).slice(before).filter((kind) => kind === "edit" || kind === "merge"), ["edit", "merge"]);
+  assert.match(finished.json.say.join("\n"), /body again, its findings still open now listed once under Risk as they stand\./);
+  assert.equal(riskOf(env), sent);
+});
+
 test("a body that still lists findings a later review cleared loses the list and its heading at publish", () => {
   const staged = stagePlan({ specs: 1 });
   const { plan, env } = staged;
