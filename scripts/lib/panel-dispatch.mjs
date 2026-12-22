@@ -231,9 +231,9 @@ export function recheckDispatch(ctx, target, oid, lens, inputs, brief, job, pull
 // written for one: its template always says where the description stands.
 const NO_PULL_REQUEST = "None: no pull request exists yet, and no description has been written for one.";
 
-// `resend` as in `codexReviewDispatch`. `pullRequest` is the lines the other
-// re-check readers are given about the published description and the one about
-// to be published, so that Codex judges what asks for text there against it too.
+// `resend` as in `codexReviewDispatch`. `pullRequest` is the lines that say
+// where the published description, and one about to be published, can be read,
+// so that Codex judges what asks for text there against it too.
 export function codexRecheckDispatch(ctx, target, oid, input, job, { declinedReport = null, outDir = null, resend = false, pullRequest = [] } = {}) {
   const { dir, items } = target;
   const diff = path.join(dir, "review.diff");
