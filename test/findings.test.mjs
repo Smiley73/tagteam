@@ -2165,6 +2165,22 @@ test("a re-check reader that rules an item description-missing raises a finding 
   assert.equal(still.accounting.acceptable, false);
 });
 
+test("an open finding about the description becomes a code finding of the reader that rules the spec requirement missing", () => {
+  const items = { candidate: NEW_OID, candidates: [NEW_OID], items: [item(1, 1, "the PR's test plan lists the operator checks")] };
+  const says = (ruling, reason) => ({ rulings: [{ id: "item:1.1", ruling, reason }] });
+  const minted = carriedFinding("1.item:1.1", "correctness", { scope: "pull-request", file: null });
+  const result = settle({
+    review: { round: 1, candidate: OID, missing: [], expected: ["correctness"], present: [{ lens: "correctness", summary: "s" }], status: "open", counts: { major: 1 }, open: [minted], findings: [minted] },
+    candidate: NEW_OID, schemaPath: RECHECK_SCHEMA, round: 2, items,
+    dir: dir({ "correctness.json": { ...verdictFile("correctness", [{ id: "1.item:1.1", resolved: false, evidence: "still not said" }]), ...says("description-missing", "the description has no test plan") } }),
+    adversary: path.join(dir({ "adversary.json": { ...lensFile("adversary", [], NEW_OID), ...says("spec-requirement-missing", "the checks do not exist") } }), "adversary.json"),
+    adversarySchemaPath: FINDINGS_SCHEMA
+  });
+  assert.deepEqual(result.open.map((entry) => [entry.id, entry.lens, entry.scope, entry.evidence]), [["1.item:1.1", "adversary", "code", "the checks do not exist"]]);
+  assert.equal(isPullRequestFinding(result.open[0]), false);
+  assert.equal(result.findings.length, 1);
+});
+
 test("an item a re-check reader leaves out is unruled, and a reader's file without rulings is read as ruling nothing", () => {
   const items = { candidate: NEW_OID, candidates: [NEW_OID], items: [item(2, 1, "the full gate"), item(2, 2, "the network test")] };
   const resolvedBoth = [

@@ -520,10 +520,19 @@ export function settle({
   if (adversary !== null) own.push({ reader: "adversary", bound: freshRulings ?? new Map() });
   for (const item of combineRulings(given, own)) {
     if (item.missing.length === 0) continue;
-    // Settled as the finding that already stands for it, if one this settlement
-    // left open does; one resolved here stands for nothing any more.
-    if (settled.some((finding) => !finding.resolved && isItemFinding(finding.id, item.id))) continue;
     const raisedNow = { ...itemFinding(round, item, item.missing[0]), resolved: false, evidence: item.missing[0].reason };
+    // Settled as the finding that already stands for it, if one this settlement
+    // left open does; one resolved here stands for nothing any more. A standing
+    // finding about the description, where the ruling now is that the code lacks
+    // the requirement, keeps its id and takes that ruling's scope and owner, so
+    // that a fixer is sent for it.
+    const standing = settled.findIndex((finding) => !finding.resolved && isItemFinding(finding.id, item.id));
+    if (standing !== -1) {
+      if (item.ruling !== DESCRIPTION_MISSING && settled[standing].scope === "pull-request") {
+        settled[standing] = { ...settled[standing], ...raisedNow, id: settled[standing].id };
+      }
+      continue;
+    }
     // The resolved one may carry this very id: this round's own, withdrawn after
     // a decline while another reader here still rules the item missing. It is
     // reopened in place rather than listed twice.
