@@ -862,6 +862,8 @@ function enterLedger(ctx, id, state, unreviewed = null) {
 }
 
 const NOTHING_KNOWN = /^nothing(?: else)?(?: is)? known\.?$/i;
+// An attribution line that ends a text.
+const ATTRIBUTION = /(?:^|\n)🤖[^\n]*$/;
 
 // Where `text`'s `## Risk` section begins and ends, or null when it has none.
 function riskSection(text) {
@@ -961,10 +963,16 @@ function saysOpen(text, open) {
 function composeBody(text, { open = [], lines = [] }) {
   const missing = unsaid(text, lines);
   if (missing.length === 0 && saysOpen(text, open)) return text;
-  const whole = riskSection(text) ? text : `${text.trimEnd()}\n\n## Risk\n`;
+  let whole = text;
+  if (!riskSection(text)) {
+    // The new section opens above a closing attribution line, so it holds it.
+    const trimmed = text.trimEnd();
+    const at = ATTRIBUTION.exec(trimmed)?.index ?? trimmed.length;
+    whole = `${trimmed.slice(0, at).trimEnd()}\n\n## Risk\n${trimmed.slice(at)}`;
+  }
   const { start, end, last } = riskSection(whole);
   let { rest } = splitOpen(whole.slice(start, end));
-  const attribution = last ? /(?:^|\n)🤖[^\n]*$/.exec(rest) : null;
+  const attribution = last ? ATTRIBUTION.exec(rest) : null;
   if (attribution) rest = rest.slice(0, attribution.index).trim();
   if (NOTHING_KNOWN.test(rest) && open.length + missing.length > 0) rest = "";
   const added = missing.map((line) => (LIST_ITEM.test(line) ? line : `\n${line}\n`)).join("\n").trim();

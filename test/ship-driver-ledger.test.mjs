@@ -176,6 +176,9 @@ test("the findings still open are one list at the top of Risk that each publish 
   const first = publish(`## Summary\nAdds sub.\n\n## Risk\n\n- Costs nothing to run.\n\n${ATTRIBUTION}\n`);
   assert.equal(first, ["## Risk", "", ...open, "", "<!-- -->", "", "- Costs nothing to run.", "", ATTRIBUTION, ""].join("\n"));
 
+  // With no Risk section, the one added goes above the attribution line too.
+  assert.equal(publish(`## Summary\nAdds sub.\n\n${ATTRIBUTION}\n`), ["## Risk", "", ...open, "", ATTRIBUTION, ""].join("\n"));
+
   // A failure that passed when run again is disclosed after the pull request opened.
   const rounds = path.join(shipDir, "01-a", "rounds");
   const latest = String(Math.max(...fs.readdirSync(rounds).filter((name) => /^\d+$/.test(name)).map(Number)));
