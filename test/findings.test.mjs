@@ -2151,18 +2151,24 @@ test("a re-check reader that rules an item description-missing raises a finding 
     ...base, status: "open", counts: { major: 1 }, open: [minted], findings: [minted],
     rulings: [{ lens: "correctness", id: "item:1.1", ruling: "description-missing", reason: "the description has no test plan" }]
   };
-  const settleWith = (resolved) => settle({
+  const settleWith = (resolved, ruling) => settle({
     review: collection, candidate: OID, schemaPath: RECHECK_SCHEMA, round: 1, items, declined: true,
-    dir: dir({ "correctness.json": { ...verdictFile("correctness", [{ id: "1.item:1.1", resolved, evidence: "read the description" }], OID), ...says(resolved ? "out-of-scope" : "description-missing", "read the description") } }),
+    dir: dir({ "correctness.json": { ...verdictFile("correctness", [{ id: "1.item:1.1", resolved, evidence: "read the description" }], OID), ...says(ruling, "read the description") } }),
     adversary: path.join(fresh, "adversary.json"), adversarySchemaPath: FINDINGS_SCHEMA
   });
-  const answered = settleWith(true);
+  const answered = settleWith(true, "out-of-scope");
   assert.equal(answered.status, "clean", JSON.stringify(answered.open));
   assert.deepEqual(answered.accounting.items.map((entry) => entry.ruling), ["out-of-scope"]);
   assert.equal(answered.accounting.acceptable, true);
-  const still = settleWith(false);
+  const still = settleWith(false, "description-missing");
   assert.deepEqual(still.open.map((entry) => entry.id), ["1.item:1.1"]);
   assert.equal(still.accounting.acceptable, false);
+  // Left unresolved, the earlier ruling still counts, whatever every reader here
+  // rules.
+  const unresolved = settleWith(false, "out-of-scope");
+  assert.deepEqual(unresolved.open.map((entry) => entry.id), ["1.item:1.1"]);
+  assert.deepEqual(unresolved.accounting.items.map((entry) => entry.ruling), ["description-missing"]);
+  assert.equal(unresolved.accounting.acceptable, false);
 });
 
 test("an open finding about the description becomes a code finding of the reader that rules the spec requirement missing", () => {
