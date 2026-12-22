@@ -163,7 +163,9 @@ it `out-of-scope` where your dispatch names a description that says what it
 asks for, and `description-missing` where it names one that leaves the text
 out: that becomes a finding about the pull request, answered by a new
 description and never by a fixer. Where your dispatch names no description,
-rule it `environmental`: it is written at publish, after this review.
+rule it `environmental`: it is written at publish, after this review. Where it
+says instead that a pull request exists but its description could not be read,
+leave the item unruled: what the description says is not known.
 
 An item you rule `spec-requirement-missing` or `description-missing` becomes a
 finding of its own, so do not also file one for it. An item you leave unruled keeps the spec waiting for

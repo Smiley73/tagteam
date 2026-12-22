@@ -603,12 +603,15 @@ function pullRequestLines(ctx, id, state) {
   const record = pullRequestRecord(ctx, id, state);
   const lines = [];
   const say = [];
+  const draft = unsentDraft(ctx, id, record);
   if (record.path) {
     lines.push(`Pull request #${state.pr.number} as published now (title and body): ${record.path} — a finding about the pull request itself is judged against this, not against the diff`);
   } else if (record.error) {
     say.push(`Pull request #${state.pr.number} could not be read (${record.error}); the readers judge the diff alone.`);
+    // With no body to hand over either, saying nothing would read as "there is
+    // no pull request yet", which resolves what asks for text in its description.
+    if (!draft) lines.push(`Pull request #${state.pr.number} exists, but its description could not be read, which is not the same as there being none: a finding that asks for text in it stays open, and an unfinished item that asks for text in it is left unruled`);
   }
-  const draft = unsentDraft(ctx, id, record);
   if (draft) {
     lines.push(`Pull request body about to be published, which replaces the live body at the next publish: ${draft} — a finding about the pull request is judged against this too, and is resolved when this body says what the finding asked for`);
     say.push(`The readers also get ${draft}, the body about to be published${record.body === null ? "" : ", since it differs from the live one"}.`);

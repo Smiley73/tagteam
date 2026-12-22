@@ -125,12 +125,14 @@ been done. Where one is there and leaves the text out, rule it
 `description-missing`: that becomes a finding about the pull request, answered
 by a new description and never by a fixer. Where your dispatch names no
 description, rule it `environmental`: it is written at publish, after this
-re-check.
+re-check. Where it says instead that a pull request exists but its description
+could not be read, leave the item unruled: what the description says is not
+known.
 
 A finding you are judging that asks for such text is judged the same way:
 resolved where a description says it, and resolved where there is none yet, with
-that as the evidence. It stands only where a description is there and leaves the
-text out.
+that as the evidence. It stands where a description is there and leaves the text
+out, and where one exists that could not be read.
 
 An item you rule `spec-requirement-missing` or `description-missing` becomes a
 finding of its own, so do not also raise it anywhere else. An item you leave unruled keeps the spec
