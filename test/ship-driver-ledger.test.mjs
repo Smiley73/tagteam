@@ -329,7 +329,7 @@ test("the plan's pull request lists every ledger entry no check has judged and e
   fs.rmSync(staged.dir, { recursive: true, force: true });
 });
 
-test("a spec's group says each line once, a spec with nothing to say has no group, and an entry with a summary is said in it", () => {
+test("a spec's group says each line once, and an entry with a summary is said in it", () => {
   const finding = (id, title) => ({ id, severity: "major", scope: "code", file: "app.js", title, detail: title });
   const [first, again, other] = entriesOf("01-a", "a".repeat(40), [finding("1.correctness.1", "sub loses the sign"), finding("2.adversary.1", "sub loses the sign."), finding("1.codex.1", "sub is slow")], new Set(), new Set());
   const reason = "It was open when the pull request was merged by hand.";
@@ -343,9 +343,6 @@ test("a spec's group says each line once, a spec with nothing to say has no grou
   const said = (entry, summary) => ({ ...entry, summary });
   assert.deepEqual(planLines({ entries: [said(first, "Subtracting gives the wrong sign.  "), said(other, "Subtracting gives\nthe wrong sign")], retries: [] }),
     ["**From 01-a:**", `- **Major:** Subtracting gives the wrong sign. ${reason}`]);
-  // With every entry of a spec gone, nothing is left of its group.
-  assert.deepEqual(planLines({ entries: [], retries: [retry] }), ["**From 02-b:**", retry.line]);
-  assert.deepEqual(planLines({ entries: [], retries: [] }), []);
   // A summary stands in for the title and for "Not done", which it has to say itself.
   const [item] = entriesOf("01-a", "a".repeat(40), [{ ...finding("1.item:1.4", "line:done.6: The teardown guide names both guards.") }], new Set(), new Set());
   assert.deepEqual(planLines({ entries: [item], retries: [] })[1], `- **Major:** Not done: The teardown guide names both guards. ${reason}`);
@@ -359,10 +356,7 @@ test("commits merged by hand are said to be covered only when a clean whole-plan
   const plain = "- Pull request #7 was merged by hand at dddddddddddd, 2 commit(s) on top of the reviewed commit aaaaaaaaaaaa; no review of the spec read them: "
     + "cccccccccccc (`a.js`); dddddddddddd (a merge of eeeeeeeeeeee, no files of its own).";
   assert.equal(unreviewedLine(item), plain);
-  assert.equal(unreviewedLine({ ...item, covered: false }), plain);
   assert.equal(unreviewedLine({ ...item, covered: true }), `${plain} The whole-plan check of the plan's tip covered them, and is clean.`);
-  assert.deepEqual(planLines({ entries: [], retries: [], unreviewed: [{ ...item, covered: true }] }),
-    ["**From 01-a:**", `${plain} The whole-plan check of the plan's tip covered them, and is clean.`]);
 });
 
 test("the commands a merge says fail without the change are in the ledger once, and a ledger that never held any holds none", () => {

@@ -11,7 +11,7 @@ import { git, ship, write, outputOf, arriveAll, trainOf, unitDirIn, unitStateOf,
   commitToMain, mergeBaseIn, pullsOf, bodyWriterOf, answerBodyWriter, factsFileOf, findings, resultOf, recordOf, resolvedReport, MAIN_ADD,
   BOTH_ADD, major } from "./ship-stage.mjs";
 import { stageVersioned, walkToDialog, approve, landingRecordOf } from "./ship-plan-version-shared.mjs";
-import { stageClean, toDialog, PLAN_BODY, RED_CHECK } from "./ship-plan-landing-shared.mjs";
+import { stageClean, toDialog, planPullOf, PLAN_BODY, RED_CHECK } from "./ship-plan-landing-shared.mjs";
 import os from "node:os";
 import { ACCEPTED_EMPTY, enterAcceptance, enterMerge, entriesOf, planLines, readLedger } from "../scripts/lib/ledger.mjs";
 import { ciFailing } from "../scripts/lib/plan-landing.mjs";
@@ -448,6 +448,9 @@ test("accepting a follow-up accepts its ledger entries: a later check judges the
 test("accepting a fix unit opened by the whole-plan reviewer's findings clears the check's review half, files the findings as accepted, and a later check opens no unit for them", () => {
   const staged = stageLedgerPlan();
   const { dir, plan, shipDir, env } = staged;
+  // 02-b was merged by hand with a commit no review read, which the check's reviewer is told of.
+  const byHand = { pr: 2, reviewedOid: "b".repeat(40), headOid: "c".repeat(40), commits: [{ oid: "c".repeat(40), files: ["hand.txt"] }] };
+  enterMerge(shipDir, "02-b", { entries: [], retries: [], unreviewed: byHand });
   const opened = judgeStillReal(staged, ship("plan-check", plan, ["--why", "last-spec"], env), [major("b.js")]);
   assert.match(opened.json.next, /begin --plan .* --spec plan-fix-1$/, opened.stdout);
   questionFor(plan, "plan-fix-1", env, "the finding is not a defect");
@@ -455,8 +458,14 @@ test("accepting a fix unit opened by the whole-plan reviewer's findings clears t
   assert.equal(accepted.status, 0, accepted.stderr);
   const maker = checkRecordOf(shipDir, 1);
   assert.deepEqual([maker.status, maker.review.status, maker.accepted[0].review], ["clean", "clean", "open"]);
+  assert.deepEqual(maker.unreviewedRead, ["c".repeat(40)]);
   assert.deepEqual(readLedger(shipDir).entries.map((entry) => [entry.spec, entry.file ?? entry.files[0], entry.reason]),
     [["01-a", "app.js", "carried"], ["plan-fix-1", "b.js", ACCEPTED_EMPTY]]);
+  // The check is clean because a person accepted what its reviewer found, not
+  // because the review was: the pull request does not say it covered the commit.
+  toDialog(staged);
+  assert.match(planPullOf(env).body, /no review of the spec read it: cccccccccccc \(`hand\.txt`\)\.$/m, planPullOf(env).body);
+  assert.doesNotMatch(planPullOf(env).body, /covered it/);
 
   const later = laterCheck(staged);
   assert.equal(later.status, 0, later.stderr);

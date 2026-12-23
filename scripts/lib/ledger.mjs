@@ -252,9 +252,7 @@ export function unreviewedLine({ pr, reviewedOid, headOid, commits, covered = fa
  * disclosure and every commit merged unreviewed, grouped by the spec they came
  * from, in the order specs merged. A group is a heading line and its list, with
  * a line said once however many entries come to it; a spec with nothing to say
- * has no group. Given the ledger as it stands at a tip — the entries a
- * whole-plan check resolved left out, the rest with its `summary` — it lists
- * what is open there.
+ * has no group.
  */
 export function planLines({ entries, retries, unreviewed = [] }) {
   // What a person accepted is said once, with the reasons, by the acceptance's own lines.

@@ -76,6 +76,14 @@ function bodyWriterSent(staged) {
 }
 const bodyFactsOf = (staged) => bodyWriterSent(staged).facts;
 
+// A spec or fix unit recorded as having used every fix round it is allowed.
+function useEveryFixRound(staged, id) {
+  const file = path.join(/^plan-/.test(id) ? unitDirIn(staged.shipDir, id) : path.join(staged.shipDir, id), "state.json");
+  const { fixRounds } = JSON.parse(fs.readFileSync(staged.configPath, "utf8")).limits;
+  write(file, { ...JSON.parse(fs.readFileSync(file, "utf8")), fixRoundsUsed: fixRounds });
+}
+const usedUp = (id) => new RegExp(`^${id} used every fix round limits\\.fixRounds allows$`);
+
 // What the plan's pull request says under Risk, and the line it says an open
 // entry in once the check has put it in a sentence.
 const riskOf = (env) => planPullOf(env).body.slice(planPullOf(env).body.indexOf("## Risk"));
@@ -115,7 +123,11 @@ test("a clean check makes one follow-up for the shared-file group within limits.
   assert.match(clean.json.next, /plan-land --plan /, "a spent follow-up budget made another unit");
   assert.deepEqual(checkRecordOf(shipDir, 2).units, []);
 
+  // The follow-up used every fix round, and both entries it was handed are
+  // resolved: nothing is open because of that, so it is not named.
+  useEveryFixRound(staged, "plan-followup-1");
   const body = bodyFactsOf(staged);
+  assert.ok(!body.spent.some((line) => usedUp("plan-followup-1").test(line)), body.spent.join("\n"));
   const facts = Object.fromEntries(body.ledger.entries.map((entry) => [entry.id, entry]));
   assert.deepEqual(Object.keys(facts), ALL);
   assert.equal(facts[SHARED[0]].outcome, "resolved");
@@ -197,6 +209,14 @@ test("the plan-collect after a unit merges prints its table: a follow-up's rows 
   assert.match(third.json.next, /plan-land --plan /);
   // Reused, the decided check prints no table again.
   assert.doesNotMatch(ship("plan-collect", plan, [], env).json.say.join("\n"), /was handed/);
+
+  // The follow-up used every fix round and the entries it was handed, which are
+  // 01-a's, are still real: its budget is named. The whole-plan fix budget is
+  // used up too, but the check is clean and no check on the pull request fails.
+  useEveryFixRound(staged, "plan-followup-1");
+  const { spent } = bodyFactsOf(staged);
+  assert.ok(spent.some((line) => usedUp("plan-followup-1").test(line)), spent.join("\n"));
+  assert.ok(!spent.some((line) => /limits\.ciRepairs/.test(line)), spent.join("\n"));
   fs.rmSync(staged.dir, { recursive: true, force: true });
 });
 
@@ -288,7 +308,7 @@ test("a plan body written before a later check moved a ledger entry is asked for
   assert.equal(JSON.parse(fs.readFileSync(factsFileOf(writer), "utf8")).ledger.entries.find((entry) => entry.id === FILELESS).outcome, "spent");
   const said = asked.json.say.join("\n");
   assert.match(said, new RegExp(`ledger entry ${FILELESS} went from resolved \\(resolved\\) to still-real \\(spent\\)`), said);
-  assert.match(said, /now the plan made every whole-plan fix limits\.ciRepairs allows \(plan-fix-1\)/, said);
+  assert.doesNotMatch(said, /limits\.ciRepairs/, "the whole-plan fix budget was named with the check clean and no check on the pull request failing");
 
   const rewritten = PLAN_BODY.replace("nothing known", "The follow-up budget is spent; `limits.followUps` is the setting to raise.");
   answerBodyWriter(asked, rewritten);
@@ -319,15 +339,20 @@ function stageLedgerCopy(limits = {}) {
 test("the plan's pull request lists only what is still open, once and in the check's words; an entry a later check resolves leaves the open pull request, and a budget goes with the last finding it left open", () => {
   const staged = stageLedgerCopy({ ciRepairs: 1 });
   const { plan, shipDir, env } = staged;
-  // 01-a merged with every fix round used, which is what left its findings open.
-  const state = path.join(shipDir, "01-a", "state.json");
-  const limits = JSON.parse(fs.readFileSync(staged.configPath, "utf8")).limits;
-  write(state, { ...JSON.parse(fs.readFileSync(state, "utf8")), fixRoundsUsed: limits.fixRounds });
-  const usedUp = /^01-a used every fix round limits\.fixRounds allows$/;
+  // Both specs merged with every fix round used, which is what left their findings open.
+  useEveryFixRound(staged, "01-a");
+  useEveryFixRound(staged, "02-b");
   const noFollowUp = /every follow-up limits\.followUps allows \(none\), and the ledger entries still real past it/;
 
   // One of each: resolved, still real, needing a person, and given no verdict.
-  const first = judge(staged, ship("plan-check", plan, [], env), { [SHARED[0]]: "resolved", [SHARED[1]]: "still-real", [FILELESS]: "needs-person" });
+  // The resolved one carries a summary it did not need, which voids nothing.
+  const check = ship("plan-check", plan, [], env);
+  write(verdictsPathOf(check.json.dispatch[0]), {
+    candidate: tipOf(check),
+    verdicts: verdictsOf({ [SHARED[0]]: "resolved", [SHARED[1]]: "still-real", [FILELESS]: "needs-person" })
+      .map((entry) => (entry.id === SHARED[0] ? { ...entry, summary: "Subtracting used to give the wrong sign." } : entry))
+  });
+  const first = reviewWholePlan(staged, check);
   assert.match(first.json.next, /plan-land --plan /, first.stdout);
   assert.deepEqual(outcomesOf(checkRecordOf(shipDir, 1)), { [SHARED[0]]: "resolved", [SHARED[1]]: "spent", [FILELESS]: "needs-person", [ABOUT_PR]: "not-re-judged" });
   const { land, facts } = bodyWriterSent(staged);
@@ -337,8 +362,7 @@ test("the plan's pull request lists only what is still open, once and in the che
     [SHARED[0], "resolved", null], [SHARED[1], "spent", SAID[SHARED[1]]], [FILELESS, "needs-person", SAID[FILELESS]], [ABOUT_PR, "not-re-judged", null]
   ]);
   assert.match(facts.ledger.riskLines, /still open, once and in plain words.*never write any of them yourself/);
-  assert.ok(facts.spent.some((line) => usedUp.test(line)), facts.spent.join("\n"));
-  assert.ok(facts.spent.some((line) => noFollowUp.test(line)), facts.spent.join("\n"));
+  for (const named of [usedUp("01-a"), usedUp("02-b"), noFollowUp]) assert.ok(facts.spent.some((line) => named.test(line)), facts.spent.join("\n"));
   answerBodyWriter(land, PLAN_BODY);
   assert.equal(ship("plan-land", plan, [], env).status, 0);
   // Only the resolved entry is gone. The one with no verdict is said by its
@@ -351,7 +375,8 @@ test("the plan's pull request lists only what is still open, once and in the che
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(shipDir, "ledger.json"), "utf8")).entries.map((entry) => entry.id), ALL, "the ledger is no longer the full record");
 
   // The pull request's checks fail, the whole-plan fix moves the tip, and the
-  // check of the new tip finds everything from 01-a resolved.
+  // check of the new tip finds every finding in the code resolved. What is left
+  // open from 02-b is about the description, which no fix round could answer.
   const waitFor = (ciWaitSec) => {
     const config = JSON.parse(fs.readFileSync(staged.configPath, "utf8"));
     fs.writeFileSync(staged.configPath, JSON.stringify({ ...config, ciWaitSec }, null, 2));
@@ -370,9 +395,10 @@ test("the plan's pull request lists only what is still open, once and in the che
   const said = asked.json.say.join("\n");
   assert.match(said, new RegExp(`ledger entry ${SHARED[1]} went from still-real \\(spent\\) to resolved \\(resolved\\)`), said);
   assert.match(said, /no longer 01-a used every fix round limits\.fixRounds allows/, said);
+  assert.match(said, /no longer 02-b used every fix round limits\.fixRounds allows/, said);
   assert.match(said, /no longer the plan made every follow-up limits\.followUps allows/, said);
   const now = JSON.parse(fs.readFileSync(factsFileOf(writer), "utf8"));
-  assert.ok(!now.spent.some((line) => usedUp.test(line) || noFollowUp.test(line)), `a budget is named with nothing left open because of it: ${now.spent.join("; ")}`);
+  assert.deepEqual(now.spent, [], "a budget is named with nothing left open because of it");
   assert.equal(now.ledger.entries.length, ALL.length);
 
   // The writer writes the same body again, and the open pull request loses the
@@ -382,32 +408,67 @@ test("the plan's pull request lists only what is still open, once and in the che
   assert.equal(ship("plan-land", plan, [], env).status, 0);
   assert.ok(callKinds(env).filter((kind) => kind === "edit").length > edits, "the open pull request was not sent the body again");
   assert.equal(riskOf(env), ["## Risk", "", "**From 02-b:**", "", open("Minor", ABOUT_PR), ""].join("\n"));
+
+  // The one whole-plan fix is used, and now a check on the pull request fails at
+  // the new tip with no fix left to make: that budget has left something open,
+  // so it is named, where it was not while the checks had not failed.
+  waitFor(30);
+  const stuck = ship("plan-land", plan, [], { ...env, GH_STUB_CHECKS: RED_CHECK });
+  waitFor(0);
+  assert.match(stuck.json.say.join("\n"), /every whole-plan fix limits\.ciRepairs allows has been made \(plan-fix-1\), so it is not fixed and Merge is not offered/, stuck.stdout);
+  const again = ship("plan-land", plan, [], env);
+  assert.ok(bodyWriterOf(again), `the body was not asked for again: ${again.stdout}`);
+  assert.match(again.json.say.join("\n"), /now the plan made every whole-plan fix limits\.ciRepairs allows \(plan-fix-1\)/);
   fs.rmSync(staged.dir, { recursive: true, force: true });
 });
 
-test("nothing leaves the plan's pull request without a usable verdict for the tip: no verdicts, verdicts that do not hold, and verdicts about another commit", () => {
+test("nothing leaves the plan's pull request without a usable verdict from the latest check of the tip", () => {
   const everything = [
     "## Risk", "",
     "**From 01-a:**", "", `- **Major:** sub drops the sign. ${CARRIED}`, `- **Minor:** sub is not documented. ${CARRIED}`, "",
     "**From 02-b:**", "", `- **Major:** twice and add disagree. ${CARRIED}`, `- **Minor:** the body does not mention twice. ${CARRIED}`, ""
   ].join("\n");
-  const cases = {
-    "no verdict file": () => null,
-    // An entry still open with no summary: the document does not hold, so not even its resolved verdicts count.
-    "a verdict still open that has no summary": (tip) => ({
-      candidate: tip, verdicts: verdictsOf(everyone("resolved")).map((entry) => (entry.id === FILELESS ? { ...entry, verdict: "still-real" } : entry))
-    }),
-    "verdicts about another commit": () => ({ candidate: "c".repeat(40), verdicts: verdictsOf(everyone("resolved")) })
+  // A later check, as a record: the first one's, numbered 2 and changed.
+  const laterCheck = ({ shipDir }, change) => {
+    fs.cpSync(path.join(shipDir, "whole-plan", "1"), path.join(shipDir, "whole-plan", "2"), { recursive: true });
+    write(path.join(shipDir, "whole-plan", "2", "record.json"), change({ ...checkRecordOf(shipDir, 1), n: 2 }));
   };
-  for (const [name, verdicts] of Object.entries(cases)) {
+  const unjudged = ALL.map(() => "not-re-judged");
+  const cases = {
+    "no verdict file": { verdicts: () => null, outcomes: unjudged },
+    // An entry still open with no summary: the document does not hold, so not even its resolved verdicts count.
+    "a verdict still open that has no summary": {
+      verdicts: (tip) => ({ candidate: tip, verdicts: verdictsOf(everyone("resolved")).map((entry) => (entry.id === FILELESS ? { ...entry, verdict: "still-real" } : entry)) }),
+      outcomes: unjudged
+    },
+    "verdicts about another commit": { verdicts: () => ({ candidate: "c".repeat(40), verdicts: verdictsOf(everyone("resolved")) }), outcomes: unjudged },
+    // The tip's own check resolved everything, but it is not the latest check any more.
+    "a later check of another tip": {
+      verdicts: (tip) => ({ candidate: tip, verdicts: verdictsOf(everyone("resolved")) }), outcomes: ALL.map(() => "resolved"),
+      then: (staged) => laterCheck(staged, (record) => ({ ...record, tip: "f".repeat(40) }))
+    },
+    // The follow-up budget left three entries open, and the latest check of the
+    // tip says nothing usable about them: they stay, and so does the budget.
+    "a later check of the tip with no verdicts": {
+      verdicts: (tip) => ({ candidate: tip, verdicts: verdictsOf(everyone("still-real")) }), outcomes: ["spent", "spent", "spent", "pull-request"],
+      then: (staged) => laterCheck(staged, (record) => ({
+        ...record, ledger: { ...record.ledger, entries: record.ledger.entries.map((entry) => ({ ...entry, verdict: null, evidence: null, summary: null, outcome: "not-re-judged" })) }
+      })),
+      spent: /every follow-up limits\.followUps allows \(none\), and the ledger entries still real past it/
+    }
+  };
+  for (const [name, { verdicts, outcomes, then, spent }] of Object.entries(cases)) {
     const staged = stageLedgerCopy();
     const check = ship("plan-check", staged.plan, [], staged.env);
     const document = verdicts(tipOf(check));
     if (document) write(verdictsPathOf(check.json.dispatch[0]), document);
     assert.match(reviewWholePlan(staged, check).json.next, /plan-land --plan /, name);
-    assert.deepEqual(Object.values(outcomesOf(checkRecordOf(staged.shipDir, 1))), ALL.map(() => "not-re-judged"), name);
+    assert.deepEqual(Object.values(outcomesOf(checkRecordOf(staged.shipDir, 1))), outcomes, name);
+    if (then) then(staged);
     toDialog(staged);
     assert.equal(riskOf(staged.env), everything, name);
+    const named = JSON.parse(fs.readFileSync(path.join(staged.shipDir, "plan-landing", "pr-facts.json"), "utf8")).spent;
+    assert.equal(named.some((line) => spent?.test(line)), Boolean(spent), `${name}: ${named.join("; ")}`);
     fs.rmSync(staged.dir, { recursive: true, force: true });
   }
 });

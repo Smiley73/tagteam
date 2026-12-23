@@ -7007,7 +7007,7 @@ async function planCheck(options) {
       carried: { check: record.carry.check, tip: record.carry.from }
     };
     if (clean?.ledger) record.ledger = { ...clean.ledger, carried: clean.n };
-    if (clean?.unreviewedRead) record.unreviewedRead = clean.unreviewedRead;
+    if (clean?.unreviewedRead && reviewedClean(clean)) record.unreviewedRead = clean.unreviewedRead;
     say.push(`${short(tip)} is the ship's version commit and nothing else, over ${short(record.carry.from)}, whose whole-plan check `
       + `${record.carry.check} is clean: that review is carried to this tip and no reviewer is sent, since a version line is the ship's `
       + "and has one right answer. Every verify command ran on this tip, and the landing check runs on it too.");
@@ -7282,18 +7282,24 @@ function ledgerFacts(entries, records) {
   });
 }
 
+// Whether a check's review was clean as its reviewer left it, and not made so
+// by a person accepting a whole-plan fix that changed nothing.
+const reviewedClean = (record) => !(record.accepted ?? []).some((entry) => entry.review !== "clean");
+
 // The plan's ledger as its pull request lists it at `tip`, which is what is
 // still open there. The ledger on disk stays the full record. An entry is left
 // out only when the latest whole-plan check is of this very tip and judged it
 // resolved; with any other outcome, no usable verdict or a check of another tip
 // it stays, so that nothing goes unsaid for want of a verdict. What stays is
 // said in that check's own sentence when it gave one. Commits merged by hand are
-// marked `covered` when that check was told to read them and is clean.
-function ledgerAt(ctx, tip, ledger = readLedger(ctx.shipDir), records = wholePlanChecks(ctx)) {
+// marked `covered` when that check was told to read them and its review was clean.
+function ledgerAt(ctx, tip) {
+  const ledger = readLedger(ctx.shipDir);
+  const records = wholePlanChecks(ctx);
   const latest = records.at(-1) ?? null;
   const covers = latest?.tip === tip;
   const facts = new Map(ledgerFacts(ledger.entries, records).map((entry) => [entry.id, entry]));
-  const read = new Set(isCleanFor(latest, tip) ? latest.unreviewedRead ?? [] : []);
+  const read = new Set(isCleanFor(latest, tip) && reviewedClean(latest) ? latest.unreviewedRead ?? [] : []);
   return {
     ...ledger,
     entries: ledger.entries.filter((entry) => !(covers && facts.get(entry.id).outcome === "resolved"))
@@ -7307,16 +7313,16 @@ function ledgerAt(ctx, tip, ledger = readLedger(ctx.shipDir), records = wholePla
 // over — one disclosed when a fix budget ran out. What the ledger holds open at
 // `tip` the ship says itself, and `ledger.entries` says where every entry ended
 // up, the resolved ones too. The budgets spent at plan level are said here, since
-// no spec's body has them. A budget that left findings open is named only while
-// one of them still is: once a later check resolved them all, it says nothing a
-// reader of the pull request can act on.
-function bodyFacts(ctx, file, tip) {
+// no spec's body has them. A budget is named only while something it left open
+// still is. `landing` is the plan's landing record.
+function bodyFacts(ctx, file, tip, landing) {
   const limits = ctx.config.limits;
   const fixes = fixUnitIds(ctx.shipDir);
   const ledger = readLedger(ctx.shipDir);
   const records = wholePlanChecks(ctx);
   const entries = ledgerFacts(ledger.entries, records);
-  const open = ledgerAt(ctx, tip, ledger, records).entries;
+  // Only a finding in the code is one a fix round or a follow-up could have answered.
+  const open = ledgerAt(ctx, tip).entries.filter((entry) => entry.scope === "code");
   const spent = [];
   for (const unit of unitsInOrder(ctx)) {
     if (!exists(statePath(ctx, unit.id))) continue;
@@ -7328,9 +7334,16 @@ function bodyFacts(ctx, file, tip) {
       spent.push(`${unit.id} used every fix round limits.fixRounds allows`);
     }
   }
-  if (fixes.length >= limits.ciRepairs) spent.push(`the plan made every whole-plan fix limits.ciRepairs allows (${fixes.join(", ")})`);
+  // A plan's body is sent only for a tip whose whole-plan check is clean, so all
+  // this budget can have left open is a failing check on the pull request itself.
+  if (fixes.length >= limits.ciRepairs && ciFailing(ciFor(landing, tip), acceptedChecksIn(ctx.shipDir))) {
+    spent.push(`the plan made every whole-plan fix limits.ciRepairs allows (${fixes.join(", ")})`);
+  }
+  // Left over past the follow-ups: still open, and `spent` the last time a check
+  // gave it a usable verdict, so that a later check with none leaves the budget named.
+  const lastOutcome = (id) => records.map((record) => record.ledger?.entries.find((item) => item.id === id)).filter((item) => item?.verdict).at(-1)?.outcome;
   const followUps = followUpIds(ctx.shipDir);
-  if (followUps.length >= limits.followUps && entries.some((entry) => entry.outcome === "spent")) {
+  if (followUps.length >= limits.followUps && open.some((entry) => lastOutcome(entry.id) === "spent")) {
     spent.push(`the plan made every follow-up limits.followUps allows (${followUps.join(", ") || "none"})`
       + ", and the ledger entries still real past it go unfixed into this pull request");
   }
@@ -7499,7 +7512,7 @@ async function openPlanPullRequest(ctx, record, tip, options, say) {
     throw new Stop("the title must be at most 70 characters of letters, digits, spaces and . _ : -", 2);
   }
   const file = planBodyPath(ctx.shipDir);
-  const facts = bodyFacts(ctx, file, tip);
+  const facts = bodyFacts(ctx, file, tip, record);
   const waiting = await judgePlanBodyWriter(ctx, facts, options, say);
   if (waiting) return waiting;
   if (!exists(file) || fs.readFileSync(file, "utf8").trim() === "") {

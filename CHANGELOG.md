@@ -4,8 +4,8 @@
 
 - The plan's pull request now lists under Risk only the findings that are still open. A finding the final check of the whole plan found fixed is left out, and a spec with nothing left to say no longer gets a heading. Before, every finding a spec had merged with was listed as open, fixed or not. A finding stays listed whenever the check gave no usable verdict on it.
 - Each finding still open is said once, in a plain sentence written by the reviewer of the whole plan, instead of by its original title. The agent that writes the description no longer explains the same finding a second time, and two findings that come to the same line are listed once.
-- Commits a person added before merging a spec's pull request by hand are still listed as read by no review of that spec. The line now also says when the check of the whole plan was told to read them and came back clean.
-- A spec that used all its fix rounds, or a plan that used all its follow-ups, is mentioned in the plan's pull request only while a finding that left open is still open.
+- Commits a person added before merging a spec's pull request by hand are still listed as read by no review of that spec. The line now also says when the check of the whole plan was told to read them and its review came back clean.
+- A used-up budget is mentioned in the plan's pull request only while something it left open is still open: a spec's fix rounds or the plan's follow-ups while a finding in the code is, and the plan's whole-plan fixes while a check on the pull request is failing with no fix left to make.
 - A plan pull request that is already open is updated when a later check changes any of this.
 
 ## 0.14.17
