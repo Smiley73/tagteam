@@ -122,11 +122,13 @@ const SEVERITY = { blocking: "Blocking", major: "Major", minor: "Minor", nit: "N
 // The finding as a pull request says it: its severity and a short title. Its id
 // stays in the ship's records and in what the ship prints, and so does the
 // `line:done.3:` an unfinished line of the spec is named by there: neither tells
-// a reader of the pull request anything. The line is the same however the spec
-// stands.
+// a reader of the pull request anything. A finding made of an unfinished item is
+// titled with the requirement itself, so it says it is not done, or it would read
+// as met. The line is the same however the spec stands.
 export function pendingLine(entry) {
   const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/^line:[\w-]+\.\d+:\s*/, "").replace(/\.$/, "");
-  return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${title}`;
+  const unmet = /^\d+\.item:/.test(entry.finding) ? "Not done: " : "";
+  return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${unmet}${title}`;
 }
 
 /**

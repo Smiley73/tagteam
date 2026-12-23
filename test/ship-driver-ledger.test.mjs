@@ -289,10 +289,11 @@ test("a spec's own Risk line says the finding alone, the same however the spec s
   const [nobody] = entriesOf("01-a", "a".repeat(40), [{ ...finding, scope: "pull-request", file: "pr-body.md" }], new Set());
   for (const entry of [accepted, carried, nobody]) assert.equal(pendingLine(entry), "- **Major:** sub loses the sign");
   // An unfinished line of the spec that a reader ruled missing is titled by the
-  // line's id and text; the id is the ship's, not the reader's.
+  // line's id and text; the id is the ship's, not the reader's, and the text
+  // alone would read as something the change does.
   const [item] = entriesOf("01-a", "a".repeat(40), [{ ...finding, id: "1.item:1.4", severity: "minor", title: "line:done.6: The teardown guide\n  names both guards." }], new Set());
   assert.equal(item.finding, "1.item:1.4", "the ledger lost the id the description leaves out");
-  assert.equal(pendingLine(item), "- **Minor:** The teardown guide names both guards");
+  assert.equal(pendingLine(item), "- **Minor:** Not done: The teardown guide names both guards");
 });
 
 test("the plan's pull request lists every ledger entry and every retry disclosure under Risk, and retries are never entries", () => {
