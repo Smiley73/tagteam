@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { validateJson } from "./validate-json.mjs";
 import { readRoundMarker, roundRootForWrite, sealRoundRecord, writeRoundFile } from "./lib/round-store.mjs";
 import { isMain } from "./lib/is-main.mjs";
-import { bindRulings, combineRulings, fillRulings, readItems } from "./lib/rulings.mjs";
+import { DESCRIPTION_MISSING, bindRulings, combineRulings, fillRulings, readItems } from "./lib/rulings.mjs";
 
 const SEVERITY_ORDER = ["blocking", "major", "minor", "nit"];
 const GATING = new Set(["blocking", "major"]);
@@ -67,9 +67,11 @@ function parseArgs(argv) {
 export const findingId = (round, lens, index) => `${round}.${lens}.${index + 1}`;
 
 /**
- * An item some reader at `round` ruled `spec-requirement-missing`, as the
- * ordinary gating finding it becomes: owned by the first of those readers, so
- * that reader re-checks it like any other finding it raised.
+ * An item some reader at `round` ruled `spec-requirement-missing` or
+ * `description-missing`, as the ordinary gating finding it becomes: owned by the
+ * first of those readers, so that reader re-checks it like any other finding it
+ * raised. One ruled `description-missing` is about the pull request, so it is
+ * answered by a description and no fixer is sent for it (`isPullRequestFinding`).
  *
  * Its id is qualified by that round, so `findingRound` reads it the way it reads
  * any other; determined by the round and the item, so a re-run, or a settlement
@@ -77,8 +79,8 @@ export const findingId = (round, lens, index) => `${round}.${lens}.${index + 1}`
  * because an item id holds a `:` and a lens name cannot.
  */
 const itemFindingId = (round, itemId) => `${round}.${itemId}`;
-export const itemFinding = (round, item, { reader, reason }) => ({
-  severity: "major", scope: "code", file: null, line: null, title: item.part, detail: reason, fix: null,
+export const itemFinding = (round, item, { reader, reason, ruling }) => ({
+  severity: "major", scope: ruling === DESCRIPTION_MISSING ? "pull-request" : "code", file: null, line: null, title: item.part, detail: reason, fix: null,
   id: itemFindingId(round, item.id), lens: reader
 });
 

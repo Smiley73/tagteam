@@ -45,10 +45,10 @@ facts file gives each part:
 
 - **A finding still open goes under `## Risk`**, said as what goes wrong and for
   whom, in the same plain English you would use for a person. `settled` gives
-  you each one. On a plan branch the driver writes these lines itself, one per
-  finding — each saying whether the person's accept or a carry merges the spec, and
-  otherwise the fixer table's recommendation for it — so do not write them a
-  second time: they are in `driverRiskLines`. A finding the person accepted — they
+  you each one. On a plan branch the driver lists them itself, at the top of
+  `## Risk`: one sentence that begins **Still open from review.** and one line
+  per finding under it, as `driverRiskLines` gives them — so do not write them a
+  second time. A finding the person accepted — they
   answered the *Recurring* question with `accept` — goes there the same way: it is
   still open, and the body is where it is disclosed. So does one the person chose
   to publish with at the cap, answering that question with "publish as it is".
@@ -57,13 +57,19 @@ facts file gives each part:
   why that is no fault in the change — a check the agent could not run where it
   ran, a part another spec owns. `settled` gives each item with its ruling, and
   on a plan branch these are what let the spec merge without a person, so the
-  body is the one place a reader learns of them.
+  body is the one place a reader learns of them. One exception: an item that
+  asks for text in this description — checks for an operator to run, a rollout
+  note — is answered by writing that text, under `## Risk` unless the spec names
+  a place for it. You are the only agent that writes the description, so the
+  spec's `## Done when` and `## Tests` lines about it are yours; once the text is
+  there, do not also list the item as left undone.
 - **Every row the last fixer table left not addressed goes there too**, on every
   route — a plan branch, straight to the base, a whole-plan fix — said as what
   goes wrong and for whom, with its recommendation in words: that it needs a
   person, that the plan needs re-planning, or that it could be carried or
-  accepted as it is. `notAddressed` lists those rows — less any the driver's own
-  lines already say, recommendation included.
+  accepted as it is. `notAddressed` lists those rows — less any finding the
+  driver's own lines already list, which is said once and without the
+  recommendation: that is advice to whoever runs the ship, who has it already.
 - **A budget that ran out goes there too** — what the change still gets wrong,
   and that `limits.fixRounds` or `limits.ciRepairs` is what a person would raise
   to let it try again. `spent` names each one that ran out. When its entry says
@@ -77,13 +83,14 @@ For the plan, under `## Risk` carry over what each spec's own body disclosed —
 `lands` names each one's `pr-body.md` — above all one disclosed when a fix budget
 ran out; and say each budget in `spent` that ran out, with the setting a person
 would raise. The plan's ledger — every finding a spec carried into the plan
-branch open, grouped by spec, and every failure that passed when it was run
-again — the ship adds under `## Risk` itself, as `ledger.riskLines` says when
-there is any: do not write those lines a second time. `ledger.entries` says where
-each entry ended up: for every one whose `endedUp` says it is still unresolved,
-add under `## Risk` what it means for the person using the software — what still
-goes wrong, and when — and why it was not fixed. The ship adds the version the
-plan lands as under `## Summary` itself, as `versionLine` says when there is one.
+branch open, grouped by spec with why it was left open, and every failure that
+passed when it was run again — the ship adds under `## Risk` itself, as
+`ledger.riskLines` says when there is any: do not write those lines a second
+time. `ledger.entries` says where each entry ended up: for every one whose
+`endedUp` says it is still unresolved, add under `## Risk` what it means for the
+person using the software — what still goes wrong, and when — and why it was not
+fixed. The ship adds the version the plan lands as under `## Summary` itself, as
+`versionLine` says when there is one.
 
 When `accepted` is there, a person accepted each spec or whole-plan fix it names
 with nothing merged: none of it is in the plan, so never describe it under
@@ -91,14 +98,17 @@ with nothing merged: none of it is in the plan, so never describe it under
 says each under `## Risk` itself, with the implementer's reasons: do not write those
 lines a second time.
 
-The body that is sent is yours plus lines the driver writes under `## Risk`
-itself — on a plan branch each finding still open, which merging carries into
-the plan branch, and a failure that passed when it was run again on the same
-commit — and the driver sends the body again on its own when such a line comes
-after the pull request opened. Never repeat a line the driver writes. Those lines
-replace a "nothing known". When you write the body again from the one on GitHub,
-keep them; the driver adds back any that are missing, and nothing merges while
-one is.
+The body that is sent is yours plus what the driver writes under `## Risk`
+itself — on a plan branch the findings still open, which merging carries into
+the plan branch, and on any route a failure that passed when it was run again on
+the same commit — and the driver sends the body again on its own when that
+changes after the pull request opened. Never repeat a line the driver writes.
+Those lines replace a "nothing known". When you write the body again from the
+one on GitHub, leave the **Still open from review.** sentence and the list under
+it as you find them, and never add to, reword or reorder that list: the driver
+replaces it with the findings open now, so one a later review cleared goes with
+no help from you. Keep the driver's other lines; it adds back any that are
+missing, and nothing merges while one is.
 
 When the pull request already exists — after a CI repair, or after a revisit —
 your body replaces the live one. `livePullRequest` names the file holding it as

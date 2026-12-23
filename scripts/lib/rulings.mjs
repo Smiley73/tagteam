@@ -11,8 +11,17 @@ import fs from "node:fs";
 
 // Most severe first: when one reader rules an item twice, the first of these it
 // used is the one that counts.
-const RULINGS = ["spec-requirement-missing", "environmental", "out-of-scope"];
+const RULINGS = ["spec-requirement-missing", "description-missing", "environmental", "out-of-scope"];
 export const ACCEPTABLE = new Set(["environmental", "out-of-scope"]);
+/**
+ * The ruling that text the spec asks for in the pull request's description is
+ * not in the description the reader was given. It makes a finding as
+ * `spec-requirement-missing` does, but one about the pull request, which no
+ * fixer is sent for: the description is not part of the code.
+ */
+export const DESCRIPTION_MISSING = "description-missing";
+// The rulings that make an item a finding, most severe first.
+const MISSING = [RULINGS[0], DESCRIPTION_MISSING];
 
 /**
  * An item's id, from the round whose `report.json` holds it and its index in
@@ -86,15 +95,18 @@ export function bindRulings(rulings, ids) {
 /**
  * Each item's combined ruling across `readers` — `{reader, bound}` in expected
  * order, every one of them given every item — with the readers that ruled it
- * missing. Any `spec-requirement-missing` decides it. Otherwise a reader that
- * ruled nothing on it, or no reader at all, leaves it unruled.
+ * missing. Any `spec-requirement-missing` decides it, and failing that any
+ * `description-missing`: `missing` holds the readers that gave the ruling that
+ * decided, each with it. Otherwise a reader that ruled nothing on it, or no
+ * reader at all, leaves it unruled.
  */
 export function combineRulings(items, readers) {
   return items.map((item) => {
     const said = readers.map(({ reader, bound }) => ({ reader, ...(bound.get(item.id) ?? {}) }));
-    const missing = said.filter((entry) => entry.ruling === "spec-requirement-missing");
+    const decided = MISSING.find((value) => said.some((entry) => entry.ruling === value));
+    const missing = said.filter((entry) => decided && entry.ruling === decided);
     let ruling;
-    if (missing.length > 0) ruling = "spec-requirement-missing";
+    if (decided) ruling = decided;
     else if (said.length === 0 || said.some((entry) => !entry.ruling)) ruling = "unruled";
     else ruling = RULINGS.find((value) => said.some((entry) => entry.ruling === value));
     return { ...item, ruling, missing };

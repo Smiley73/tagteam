@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { git, ship, write, outputOf, arriveAll, findings, major, stagePlan, pullsOf } from "./ship-stage.mjs";
-import { enterMerge, entriesOf, planLines, readLedger } from "../scripts/lib/ledger.mjs";
+import { STILL_OPEN, enterMerge, entriesOf, planLines, readLedger } from "../scripts/lib/ledger.mjs";
 
 const ABOUT_PR = { severity: "major", scope: "pull-request", file: null, line: null, title: "the body does not say sub was added", detail: "a reader cannot tell", fix: null };
 
@@ -101,7 +101,17 @@ test("with carrying on, a spent plan-branch spec nothing waits on merges at fini
   assert.deepEqual(readLedger(staged.shipDir).entries.map((entry) => [entry.id, entry.reason, entry.commit]),
     [["01-a:1.correctness.1", "carried", state().candidateOid]]);
   const body = pullsOf(staged.env)[0].body;
-  assert.match(body, /## Risk[\s\S]*\n- 1\.correctness\.1 \(major\): wrong — the ship carried it open, as this repository's carrying setting allows, so it goes into the plan branch unresolved/, body);
+  assert.ok(body.includes(`## Risk\n\n${STILL_OPEN}\n\n- **Major:** wrong\n`), body);
+});
+
+test("a finding carried at finish is said once in the body, not once as published and once more as carried", () => {
+  const staged = stageCarry();
+  const { run, state } = driveToSpent(staged);
+  const said = () => pullsOf(staged.env)[0].body.split("\n").filter((line) => /^- .*\bwrong\b/.test(line));
+  assert.equal(said().length, 1, pullsOf(staged.env)[0].body);
+  run("finish");
+  assert.equal(state().state, "merged");
+  assert.equal(said().length, 1, pullsOf(staged.env)[0].body);
 });
 
 test("a major code finding on a spec an unmerged spec depends on is not carried", () => {
@@ -147,7 +157,9 @@ for (const [kind, raised] of [["pull request", ABOUT_PR], ["commit history", ABO
       assert.equal(state().accept, null, "nothing was carried or accepted");
       assert.deepEqual(readLedger(staged.shipDir).entries.map((entry) => [entry.id, entry.reason, entry.scope]),
         [["01-a:1.correctness.1", "disclosed", raised.scope]]);
-      assert.match(pullsOf(staged.env)[0].body, new RegExp(`## Risk[\\s\\S]*\\n- 1\\.correctness\\.1 \\(major, about the ${kind}\\): the .* — it is about the pull request's text or the commit history`));
+      assert.ok(pullsOf(staged.env)[0].body.includes(`${STILL_OPEN}\n\n- **Major:** ${raised.title}\n`), pullsOf(staged.env)[0].body);
+      assert.deepEqual(planLines(readLedger(staged.shipDir)), ["**From 01-a:**",
+        `- **Major:** ${raised.title}. It is about the pull request's text or the commit history, which no fixer can change.`]);
     });
   }
 }
@@ -273,8 +285,8 @@ test("with mergeWithOpenFindings on and carry off, a spent spec a later spec bui
   assert.match(finished.json.say.join("\n"), /Carried 1 open finding\(s\) into plan\/demo with it, as mergeWithOpenFindings allows: the plan has carried 1 of the 5/);
   const ledger = readLedger(staged.shipDir);
   assert.deepEqual(ledger.entries.map((entry) => [entry.id, entry.reason]), [["01-a:1.correctness.1", "carried"]]);
-  assert.match(pullsOf(staged.env)[0].body, /## Risk[\s\S]*\n- 1\.correctness\.1 \(major\): wrong — the ship carried it open/);
-  assert.match(planLines(ledger).join("\n"), /1\.correctness\.1 \(major\): wrong — the ship carried it open/);
+  assert.ok(pullsOf(staged.env)[0].body.includes(`${STILL_OPEN}\n\n- **Major:** wrong\n`), pullsOf(staged.env)[0].body);
+  assert.deepEqual(planLines(ledger), ["**From 01-a:**", "- **Major:** wrong. The ship carried it open, as this repository's carrying setting allows."]);
   assert.doesNotMatch([...said, ...finished.json.say].join("\n"), NEVER_SAID);
 });
 

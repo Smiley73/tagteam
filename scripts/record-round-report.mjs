@@ -79,6 +79,7 @@ import { fileURLToPath } from "node:url";
 import { validateJson } from "./validate-json.mjs";
 import { roundRootForWrite, writeRoundFile } from "./lib/round-store.mjs";
 import { isMain } from "./lib/is-main.mjs";
+import { namedLine } from "./specs.mjs";
 
 // The two reports a round can carry, and the schema each is validated against.
 // Both are considered every time: which one a round holds is a fact about the
@@ -226,7 +227,7 @@ function accountProblem(report, lines, file) {
 function notDone(report, lines) {
   return lines.flatMap((line) => {
     const answer = report.account.find((entry) => entry.id === line.id);
-    return answer?.outcome === "not-done" ? [{ part: `${line.id}: ${line.text}`, reason: answer.note }] : [];
+    return answer?.outcome === "not-done" ? [{ part: namedLine(line), reason: answer.note }] : [];
   });
 }
 

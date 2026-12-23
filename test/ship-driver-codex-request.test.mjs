@@ -50,10 +50,14 @@ function toPanel(staged, { big = false } = {}) {
   return { panel, state, oid: state().candidateOid, worktree };
 }
 
-// Through a fix of what the panel found, up to the re-check that has been sent out.
-function toRecheck(staged, reached) {
+// Through a fix of what the panel found, up to the re-check that has been sent
+// out. `draft` is a pull request body written before the re-check, not yet sent.
+function toRecheck(staged, reached, { draft = null, unreadablePr = false } = {}) {
   const { plan } = staged;
+  if (draft) fs.writeFileSync(path.join(staged.shipDir, "01-a", "pr-body.md"), draft);
   const { panel, oid, worktree, state } = reached;
+  // A pull request the spec records and GitHub does not answer for.
+  const loseSight = () => fs.writeFileSync(path.join(staged.shipDir, "01-a", "state.json"), JSON.stringify({ ...state(), pr: { number: 99 } }));
   for (const dispatch of panel.json.dispatch) report(dispatch, oid, dispatch.description === "Review 01-a: code-quality" ? [] : [major("app.js")]);
   arriveAll(panel);
   assert.equal(ship("collect", plan, ["--spec", "01-a"]).json.review, "open");
@@ -66,6 +70,7 @@ function toRecheck(staged, reached) {
   arriveAll(fix);
   assert.equal(ship("snapshot", plan, ["--spec", "01-a"]).json.round, 2);
   ship("verify", plan, ["--spec", "01-a"]);
+  if (unreadablePr) loseSight();
   const recheck = ship("recheck", plan, ["--spec", "01-a"]);
   assert.deepEqual(labelsOf(recheck), ["Adversary on 01-a", "Re-check 01-a: correctness", "Codex re-check of 01-a"]);
   const second = state().candidateOid;
@@ -76,6 +81,31 @@ function toRecheck(staged, reached) {
   });
   return { recheck, codex: byLabel(recheck, "Codex re-check of 01-a") };
 }
+
+test("Codex's re-check is told of the same pull request description the other readers are, and that there is none when there is none", () => {
+  const bare = stage();
+  assert.match(commandOf(toRecheck(bare, toPanel(bare)).codex), /'--var' 'PULL_REQUEST=None: no pull request exists yet, and no description has been written for one\.'/);
+
+  const staged = stage();
+  const { recheck, codex } = toRecheck(staged, toPanel(staged), { draft: "## Summary\nAdds sub.\n\n## Risk\n\nTest plan: run the teardown on a disposable stack.\n" });
+  const told = /^Pull request body about to be published.*$/m.exec(byLabel(recheck, "Re-check 01-a: correctness").prompt)?.[0];
+  assert.ok(told?.includes(path.join(staged.shipDir, "01-a", "pr-body.md")), "the lens re-check is not told of the body about to be published");
+  assert.ok(commandOf(codex).includes(`'--var' 'PULL_REQUEST=${told}'`), commandOf(codex));
+});
+
+test("a pull request that could not be read is not told to the re-check readers as there being none", () => {
+  const staged = stage();
+  const { recheck, codex } = toRecheck(staged, toPanel(staged), { unreadablePr: true });
+  const told = /^Pull request #99 exists, but its description could not be read.*$/m.exec(byLabel(recheck, "Re-check 01-a: correctness").prompt)?.[0];
+  assert.ok(told, "the lens re-check is not told that the description could not be read");
+  assert.ok(commandOf(codex).includes(`'--var' 'PULL_REQUEST=${told}'`), commandOf(codex));
+
+  // With a body about to be published, that one is judged and nothing waits.
+  const drafted = stage();
+  const other = toRecheck(drafted, toPanel(drafted), { unreadablePr: true, draft: "## Summary\nAdds sub.\n" });
+  assert.match(commandOf(other.codex), /PULL_REQUEST=Pull request body about to be published/);
+  assert.doesNotMatch(byLabel(other.recheck, "Re-check 01-a: correctness").prompt, /could not be read/);
+});
 
 test("a diff too large to paste is named on disk for Codex, and a small one is still pasted", () => {
   const big = stage();

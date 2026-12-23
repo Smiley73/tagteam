@@ -47,8 +47,8 @@
           },
           "ruling": {
             "type": "string",
-            "enum": ["environmental", "out-of-scope", "spec-requirement-missing"],
-            "description": "spec-requirement-missing: the spec requires this and this candidate still lacks it. environmental: the agent could not do or check this where it ran, and nothing in the change is wrong because of that. out-of-scope: this candidate owes nothing more for it: the spec does not ask for it, another spec owns it, or it has since been done."
+            "enum": ["environmental", "out-of-scope", "spec-requirement-missing", "description-missing"],
+            "description": "spec-requirement-missing: the spec requires this and this candidate still lacks it. description-missing: the spec asks for this text in the pull request's description, and a description this reader was given leaves it out. environmental: the agent could not do or check this where it ran, and nothing in the change is wrong because of that. out-of-scope: this candidate owes nothing more for it: the spec does not ask for it, another spec owns it, or it has since been done."
           },
           "reason": {
             "type": "string",

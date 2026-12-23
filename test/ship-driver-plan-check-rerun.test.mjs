@@ -10,6 +10,7 @@ import path from "node:path";
 import { ship, major, stageMerged, reviewWholePlan, unitDirIn, checkRoundIn, onOrigin } from "./ship-stage.mjs";
 import { planPullOf, toDialog } from "./ship-plan-landing-shared.mjs";
 import { cleanResultFor } from "../scripts/lib/whole-plan.mjs";
+import { enterMerge } from "../scripts/lib/ledger.mjs";
 
 const EVERY = { globs: [], keywords: [] };
 const checkRecordPath = (shipDir, n) => path.join(shipDir, "whole-plan", String(n), "record.json");
@@ -54,9 +55,11 @@ test("a command that ran out of time and passes at twice its limit is a clean ch
   assert.ok(cleanResultFor(shipDir, onOrigin(origin, "plan/demo")), "the check is not clean for its tip");
   assert.deepEqual(fs.readFileSync(configPath), before, "the configuration was written");
 
+  // A ledger group beside the rerun's line: it goes under it.
+  enterMerge(shipDir, "01-a", { entries: [], retries: ["- A retry line."] });
   toDialog(staged);
   const body = planPullOf(env).body;
-  assert.match(body, /## Risk\n\n- The verify command `[^`]*sleep 1\.5[^`]*` ran out of time at its configured limit of 1s .* 2s,.*`verify\[\]\.timeoutSec` for `[^`]*sleep 1\.5/);
+  assert.match(body, /## Risk\n\n- The verify command `[^`]*sleep 1\.5[^`]*` ran out of time at its configured limit of 1s .* 2s,.*`verify\[\]\.timeoutSec` for `[^`]*sleep 1\.5[^]*\n\*\*From 01-a:\*\*/);
   fs.rmSync(marks, { recursive: true, force: true });
 });
 

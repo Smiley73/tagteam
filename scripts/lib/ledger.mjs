@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isPullRequestFinding } from "../collect-findings.mjs";
+import { withoutLineId } from "../specs.mjs";
 
 const ledgerPath = (shipDir) => path.join(shipDir, "ledger.json");
 
@@ -108,52 +109,119 @@ export function enterAcceptance(shipDir, unit, { entries = [], entryIds = [], co
   fs.renameSync(`${file}.tmp`, file);
 }
 
+// Why an entry was left open, as the plan's pull request says it after the finding.
 const REASONS = {
-  accepted: "a person accepted it open",
-  [ACCEPTED_EMPTY]: "a person accepted it as it stands, after the implementer sent to fix it changed nothing twice",
-  disclosed: "it is about the pull request's text or the commit history, which no fixer can change",
-  carried: "the ship carried it open, as this repository's carrying setting allows",
-  "merged-by-hand": "it was open when the pull request was merged by hand"
+  accepted: "A person accepted it open.",
+  [ACCEPTED_EMPTY]: "A person accepted it as it stands, after the implementer sent to fix it changed nothing twice.",
+  disclosed: "It is about the pull request's text or the commit history, which no fixer can change.",
+  carried: "The ship carried it open, as this repository's carrying setting allows.",
+  "merged-by-hand": "It was open when the pull request was merged by hand."
 };
 
-// The fixer table's recommendation for a row it left not addressed, said as the
-// row is said under `## Risk`: in words, as advice to a person.
-const ADVICE = {
-  "needs a person": "it needs a person",
-  "re-plan": "the plan needs re-planning",
-  carry: "it could be carried as it is",
-  accept: "it could be accepted as it is"
-};
+const SEVERITY = { blocking: "Blocking", major: "Major", minor: "Minor", nit: "Nit" };
 
-// The finding as the fixer table gives it: its id, its severity and a short
-// title, so that a finding never appears in two formats.
-function describe(entry) {
-  const about = { "pull-request": ", about the pull request", history: ", about the commit history" }[entry.scope] ?? "";
-  const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/\.$/, "");
-  return `${entry.finding} (${entry.severity}${about}): ${title}`;
+// The finding as a pull request says it: its severity and a short title. Its id
+// stays in the ship's records and in what the ship prints, and so does the
+// `line:done.3:` an unfinished line of the spec is named by there: neither tells
+// a reader of the pull request anything. A finding made of an unfinished item is
+// titled with the requirement itself, so it says it is not done, or it would read
+// as met. The line is the same however the spec stands.
+export function pendingLine(entry) {
+  const title = withoutLineId(String(entry.title).replace(/\s+/g, " ").trim()).replace(/\.$/, "");
+  const unmet = /^\d+\.item:/.test(entry.finding) ? "Not done: " : "";
+  return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${unmet}${title}`;
 }
 
 /**
- * One line under `## Risk` in the plan's pull request for an entry: the finding
- * as the fixer table gives it, and why it was left open.
+ * One line under `## Risk` in the plan's pull request for an entry: the finding,
+ * and why it was left open.
  */
 export function entryLine(entry) {
-  return `- ${describe(entry)} — ${REASONS[entry.reason]}.`;
+  return `${pendingLine(entry)}. ${REASONS[entry.reason]}`;
+}
+
+// The block a spec's own body lists its open findings in: `openBlock` writes it
+// and `splitOpen` reads it back.
+
+// How the `STILL_OPEN` paragraph begins, which is what it is known by: a person
+// may have reworded or rewrapped the rest of it.
+const OPEN_HEADING = "**Still open from review";
+
+/**
+ * What stands once above the findings a spec's own body lists as open, and so
+ * is not said on each of them: where they go if the spec merges.
+ */
+export const STILL_OPEN = `${OPEN_HEADING}.** If this merges, these are also listed in the plan's pull request.`;
+
+/** Whether `line` is one `pendingLine` wrote. */
+const isPendingLine = (line) => /^- \*\*(?:Blocking|Major|Minor|Nit):\*\* /.test(line);
+
+// An empty comment is what ends a list in Markdown: without it the section's
+// own first list would read as more findings still open.
+const LIST_BREAK = "<!-- -->";
+/** Whether a line begins a list item. */
+export const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
+// A line the driver wrote for an open finding before 0.14.17, one for each
+// finding with where it goes said on every one. Taken out wherever it is met, so
+// that a body sent by an earlier version does not keep both forms.
+const EARLIER_OPEN = /^- \S+ \((?:blocking|major|minor|nit)[^)]*\): .* it goes into the plan branch unresolved and is listed in the plan's pull request\.$/;
+
+/**
+ * The block for the finding lines `open`, or nothing when there are none.
+ * `after` is the text that will stand below it.
+ */
+export function openBlock(open, after) {
+  if (open.length === 0) return "";
+  return `${STILL_OPEN}\n\n${open.join("\n")}${LIST_ITEM.test(after) ? `\n\n${LIST_BREAK}` : ""}`;
 }
 
 /**
- * The line in a spec's own body for an entry it would make if it merged now. It
- * stands in for the fixer table's not-addressed row, so it says what that row
- * says: when the spec `merges` on a person's accept or the ship's carry, that it
- * does; otherwise that the spec waits for a person, with the row's
- * `recommendation` as the advice — a reader of the pull request must not take
- * the merge as arranged.
+ * A `## Risk` section's text without the open findings the driver wrote into it
+ * — the `STILL_OPEN` paragraph, the finding lines listed under it and the comment
+ * that ends the list — and what was taken out: each finding line, and whether it
+ * was all one block in the form `openBlock` writes. Any other line in that list
+ * is a person's or another of the driver's, and stays in the text.
  */
-export function pendingLine(entry, { merges, recommendation }) {
-  const carried = "it goes into the plan branch unresolved and is listed in the plan's pull request";
-  if (merges) return `- ${describe(entry)} — ${REASONS[entry.reason]}, so ${carried}.`;
-  const status = entry.reason === "accepted" ? "a person accepted it open, but the spec does not merge on that alone" : "still open";
-  return `- ${describe(entry)} — ${status}: ${ADVICE[recommendation]}. Merged by hand as it is, ${carried}.`;
+export function splitOpen(said) {
+  const lines = said.split(/\r?\n/);
+  const blank = (at) => lines[at].trim() === "";
+  const rest = [];
+  const open = [];
+  let blocks = 0;
+  let earlier = false;
+  for (let at = 0; at < lines.length;) {
+    if (EARLIER_OPEN.test(lines[at])) {
+      earlier = true;
+      at += 1;
+    } else if (!lines[at].startsWith(OPEN_HEADING)) {
+      rest.push(lines[at]);
+      at += 1;
+    } else {
+      blocks += 1;
+      // As in Markdown, a list item ends the paragraph with no blank line. A
+      // line under the whole sentence is a person's, and stays in the text.
+      let sentence = lines[at];
+      for (at += 1; at < lines.length && !blank(at) && !LIST_ITEM.test(lines[at].trimStart()); at += 1) {
+        if (!sentence.replace(/\s+/g, " ").includes(STILL_OPEN)) sentence += ` ${lines[at]}`;
+        else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
+      }
+      for (;;) {
+        let next = at;
+        while (next < lines.length && blank(next)) next += 1;
+        let end = next;
+        while (end < lines.length && !blank(end)) end += 1;
+        const ends = next < end && lines[next].trim() === LIST_BREAK;
+        if (!ends && !lines.slice(next, end).some(isPendingLine)) break;
+        for (at = next; at < end; at += 1) {
+          if (isPendingLine(lines[at])) open.push(lines[at].trim());
+          else if (EARLIER_OPEN.test(lines[at])) earlier = true;
+          else if (lines[at].trim() !== LIST_BREAK) rest.push(lines[at]);
+        }
+        if (ends) break;
+      }
+    }
+  }
+  return { rest: rest.join("\n").replace(/\n{3,}/g, "\n\n").trim(), open, whole: !earlier && blocks === (open.length > 0 ? 1 : 0) };
 }
 
 const short = (oid) => String(oid).slice(0, 12);
@@ -174,14 +242,14 @@ export function unreviewedLine({ pr, reviewedOid, headOid, commits }) {
 /**
  * The plan pull request's lines under `## Risk`: every entry, every retry
  * disclosure and every commit merged unreviewed, grouped by the spec they came
- * from, in the order specs merged.
+ * from, in the order specs merged. A group is a heading line and its list.
  */
 export function planLines({ entries, retries, unreviewed = [] }) {
   // What a person accepted is said once, with the reasons, by the acceptance's own lines.
   entries = entries.filter((entry) => entry.reason !== ACCEPTED_EMPTY);
   const specs = [...new Set([...entries, ...retries, ...unreviewed].map((item) => item.spec))];
   return specs.flatMap((spec) => [
-    `From ${spec}:`,
+    `**From ${spec}:**`,
     ...unreviewed.filter((item) => item.spec === spec).map((item) => unreviewedLine(item)),
     ...entries.filter((entry) => entry.spec === spec).map((entry) => entryLine(entry)),
     ...retries.filter((retry) => retry.spec === spec).map((retry) => retry.line)

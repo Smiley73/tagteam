@@ -56,16 +56,30 @@ one sentence.
 
 - `spec-requirement-missing` — the spec requires this, and this candidate
   still lacks it.
+- `description-missing` — the spec asks for this text in the pull request's
+  description, and a description you were given leaves it out.
 - `environmental` — the agent could not do or check this where it ran (a
   sandbox, the full gate, the network), and nothing in the change is wrong
   because of that.
 - `out-of-scope` — this candidate owes nothing more for it: the spec does not
   ask for it, another spec owns it, or it has since been done.
 
-An item you rule `spec-requirement-missing` becomes a finding of its own, so do
-not also file one for it. An item you leave unruled keeps the spec waiting for
-a person. Given no items file, or one whose list is empty, write `rulings` as
-`[]` — never omit it.
+An item that asks for text in the pull request's description — a test plan, a
+list of checks for an operator, a rollout note — is never
+`spec-requirement-missing`: no agent that writes code writes the description,
+so the finding that ruling makes would go to a fixer that cannot reach it. Rule
+it `out-of-scope` where your dispatch names a description that says what it
+asks for, and `description-missing` where it names one that leaves the text
+out: that becomes a finding about the pull request, answered by a new
+description and never by a fixer. Where your dispatch names no description,
+rule it `environmental`: it is written at publish, after this review. Where it
+says instead that a pull request exists but its description could not be read,
+leave the item unruled: what the description says is not known.
+
+An item you rule `spec-requirement-missing` or `description-missing` becomes a
+finding of its own, so do not also file one for it. An item you leave unruled
+keeps the spec waiting for a person. Given no items file, or one whose list is
+empty, write `rulings` as `[]` — never omit it.
 
 ## The implementer's account
 

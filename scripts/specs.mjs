@@ -152,6 +152,11 @@ export function parseRequirementLines(body, file = "the spec") {
   });
 }
 
+// A line named by its id and its text, as an unfinished one is, and the text
+// without that id, for a reader it means nothing to.
+export const namedLine = (line) => `${line.id}: ${line.text}`;
+export const withoutLineId = (named) => named.replace(/^line:[\w-]+\.\d+:\s*/, "");
+
 // The default set applies to every spec. A spec names only its differences:
 // a bare lens adds it, a leading minus removes one of the defaults.
 export function resolveReviewers(specReviewers, config, { file }) {

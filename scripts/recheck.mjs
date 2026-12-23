@@ -29,7 +29,7 @@ import { validateJson } from "./validate-json.mjs";
 import { fillMarks, findingId, findingRound, isItemFinding, itemFinding, parseRound, recordTrustClaim, recordWeakTest, roundDirectoryFor, writeOpenViews } from "./collect-findings.mjs";
 import { readRoundMarker, roundRootForWrite, sealRoundRecord, writeRoundFile } from "./lib/round-store.mjs";
 import { isMain } from "./lib/is-main.mjs";
-import { ACCEPTABLE, bindRulings, combineRulings, fillRulings, readItems } from "./lib/rulings.mjs";
+import { ACCEPTABLE, DESCRIPTION_MISSING, bindRulings, combineRulings, fillRulings, readItems } from "./lib/rulings.mjs";
 
 const SEVERITY_ORDER = ["blocking", "major", "minor", "nit"];
 // The one name this deriver writes a settled review under. An `--out` inside the
@@ -510,20 +510,30 @@ export function settle({
   // A ruling of an item does two separate things, and they are answered by two
   // separate records.
   //
-  // A `spec-requirement-missing` becomes a finding, once, in the pass that read
-  // it — the collection's in `collect`, this settlement's below — and from then
-  // on that finding's verdicts decide whether the item is still owed, exactly as
-  // for any other finding. So only this settlement's own readers raise one here.
-  // Counting the collection's again would reopen, on every round, a finding its
-  // owner has withdrawn after a decline, whatever every reader says now.
+  // A `spec-requirement-missing` or a `description-missing` becomes a finding,
+  // once, in the pass that read it — the collection's in `collect`, this
+  // settlement's below — and from then on that finding's verdicts decide whether
+  // the item is still owed, exactly as for any other finding. So only this
+  // settlement's own readers raise one here. Counting the collection's again
+  // would reopen, on every round, a finding its owner has withdrawn after a
+  // decline, whatever every reader says now.
   const own = lenses.map((lens) => ({ reader: lens, bound: ruled.get(lens) ?? new Map() }));
   if (adversary !== null) own.push({ reader: "adversary", bound: freshRulings ?? new Map() });
   for (const item of combineRulings(given, own)) {
     if (item.missing.length === 0) continue;
-    // Settled as the finding that already stands for it, if one this settlement
-    // left open does; one resolved here stands for nothing any more.
-    if (settled.some((finding) => !finding.resolved && isItemFinding(finding.id, item.id))) continue;
     const raisedNow = { ...itemFinding(round, item, item.missing[0]), resolved: false, evidence: item.missing[0].reason };
+    // Settled as the finding that already stands for it, if one this settlement
+    // left open does; one resolved here stands for nothing any more. A standing
+    // finding about the description, where the ruling now is that the code lacks
+    // the requirement, keeps its id and takes that ruling's scope and owner, so
+    // that a fixer is sent for it.
+    const standing = settled.findIndex((finding) => !finding.resolved && isItemFinding(finding.id, item.id));
+    if (standing !== -1) {
+      if (item.ruling !== DESCRIPTION_MISSING && settled[standing].scope === "pull-request") {
+        settled[standing] = { ...settled[standing], ...raisedNow, id: settled[standing].id };
+      }
+      continue;
+    }
     // The resolved one may carry this very id: this round's own, withdrawn after
     // a decline while another reader here still rules the item missing. It is
     // reopened in place rather than listed twice.
@@ -538,9 +548,15 @@ export function settle({
   // another candidate's items and counts for nothing. A lens that ruled at both
   // is two rulings, so the more severe counts and a later `out-of-scope` never
   // erases an earlier `spec-requirement-missing`: a finding withdrawn after a
-  // decline closes, and the item still waits for a person.
+  // decline closes, and the item still waits for a person. An earlier
+  // `description-missing` is the exception. It was ruled on a description, which
+  // is written again without the candidate changing, so once the finding it
+  // made is resolved here it says nothing of the description as it now stands,
+  // and counts as `out-of-scope`: done since.
+  const answered = (entry) => entry.ruling === DESCRIPTION_MISSING && settled.some((finding) => finding.resolved && isItemFinding(finding.id, entry.id));
   const collected = review.candidate !== candidate ? [] : (review.present ?? []).map(({ lens }) => ({
-    reader: lens, bound: bindRulings((review.rulings ?? []).filter((entry) => entry.lens === lens), itemIds)
+    reader: lens,
+    bound: bindRulings((review.rulings ?? []).filter((entry) => entry.lens === lens).map((entry) => (answered(entry) ? { ...entry, ruling: "out-of-scope" } : entry)), itemIds)
   }));
   const combined = combineRulings(given, [...own, ...collected]);
   const accounting = items === null ? null : {

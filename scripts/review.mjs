@@ -1261,6 +1261,10 @@ async function sendRechecks(run, dir, config, say) {
   // Codex's template takes a list of unfinished items, which a review has none of.
   const items = writeRoundFile(path.join(round, "unfinished.json"), `${JSON.stringify({ candidate: last, candidates: [], items: [] }, null, 2)}\n`);
   const target = { label: reviewLabel(run), dir: round };
+  // A review reads a pull request's description once, into its intent file.
+  const pullRequest = run.target.kind === "pull-request"
+    ? [`Pull request #${run.target.number} exists; its title and description, as they were when this review began, are quoted in ${run.intent.path}`]
+    : [];
   const calls = [...byReader].map(([reader, found]) => {
     const input = writeRoundFile(path.join(round, "inputs", `${reader}.json`), `${JSON.stringify({
       lens: reader, candidate: last,
@@ -1268,7 +1272,7 @@ async function sendRechecks(run, dir, config, say) {
     }, null, 2)}\n`);
     const output = path.join(round, "recheck", `${reader}.json`);
     const job = recheckJobOf(resolved, reader);
-    if (reader === "codex") return { reader, name: "Codex", job, output, dispatch: codexRecheckDispatch(ctx, { ...target, items }, last, input, job) };
+    if (reader === "codex") return { reader, name: "Codex", job, output, dispatch: codexRecheckDispatch(ctx, { ...target, items }, last, input, job, { pullRequest }) };
     if (reader === "adversary") return { reader, name: "the adversary", job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], null, job) };
     return { reader, name: `the ${reader} reviewer`, job, output, dispatch: recheckDispatch(ctx, target, last, reader, [input], briefs[reader], job, treeLines) };
   });

@@ -86,6 +86,23 @@ function gitWrapper(flow, name, { onPush = "", dark = false }) {
 const HANG_UP = 'echo "fatal: the remote end hung up unexpectedly" >&2; exit 128';
 const moveBranch = (flow, branch, oid) => git(path.join(flow.staged.dir, "clone"), "push", "-q", "--force", "origin", `${oid}:refs/heads/${branch}`);
 
+test("Codex's re-check of a pull request's fix is told the pull request exists and where its description is quoted", () => {
+  const staged = stagePull();
+  const panel = toPanel(staged, "7", "correctness");
+  answer(panel, staged.head, { correctness: [], adversary: [], codex: [finds(1)] });
+  arriveAll(panel);
+  const dir = reviewDir(panel);
+  follow(staged, follow(staged, follow(staged, panel)));
+  const choice = review(staged, "choose", ["--review", dir, "--answered", "--findings", "all", "--action", "push"]);
+  fixer(choice);
+  const [codex] = follow(staged, choice).json.dispatch;
+  assert.equal(readerOf(codex), "codex");
+  const intent = path.join(dir, "intent.md");
+  const command = fs.readFileSync(`${resultOf(codex)}.cmd.sh`, "utf8");
+  assert.ok(command.includes(`'--var' 'PULL_REQUEST=Pull request #7 exists; its title and description, as they were when this review began, are quoted in ${intent}'`), command);
+  assert.match(fs.readFileSync(intent, "utf8"), /Adds subtraction\./);
+});
+
 test("with the branch still at the reviewed head, the two fix commits are pushed on top of it and nothing else on origin changes", () => {
   const flow = reviewed();
   const { staged } = flow;
