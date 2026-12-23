@@ -122,7 +122,8 @@ const SEVERITY = { blocking: "Blocking", major: "Major", minor: "Minor", nit: "N
 // The finding as a pull request says it: its severity and a short title. Its id
 // stays in the ship's records and in what the ship prints, and so does the
 // `line:done.3:` an unfinished line of the spec is named by there: neither tells
-// a reader of the pull request anything.
+// a reader of the pull request anything. The line is the same however the spec
+// stands.
 export function pendingLine(entry) {
   const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/^line:[\w-]+\.\d+:\s*/, "").replace(/\.$/, "");
   return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${title}`;

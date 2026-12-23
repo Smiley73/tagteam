@@ -721,14 +721,7 @@ const failsWithoutLines = (ctx, id, state) => [
   }))
 ];
 
-/**
- * The line for each finding this spec would carry into the plan branch open if
- * it merged now: the finding alone. Whether the spec merges on a person's accept
- * or the ship's carry, or waits for a person, is said where whoever runs the
- * ship reads it — by `fix`, `settle` and `finish`, and in the fixer's table —
- * and not in the pull request, where it changed the line once `finish` recorded
- * a carry and the body then said the finding twice.
- */
+/** One line for each finding this spec would carry into the plan branch open if it merged now. */
 function pendingLines(ctx, id, state) {
   return (planStanding(ctx, id, state)?.entries ?? []).map((entry) => pendingLine(entry));
 }
@@ -5741,9 +5734,7 @@ function writerProblems(bodyFile, titleFile, sentAt) {
 
 // The latest fixer tables' not-addressed rows, once each, while they judged this
 // candidate — less those the driver's own Risk lines already say
-// (`pendingLines`), since a finding is said once in a body. Such a line leaves
-// the row's recommendation out: it is advice to whoever runs the ship, who reads
-// it in the fixer's table as `settle` prints it and in `fix-outcomes.json`.
+// (`pendingLines`), since a finding is said once in a body.
 function notAddressedRows(ctx, id, state) {
   const saved = readJson(fixOutcomesPath(ctx, id), null);
   const said = new Set((planStanding(ctx, id, state)?.entries ?? []).map((entry) => entry.finding));
