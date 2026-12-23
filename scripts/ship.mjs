@@ -708,7 +708,7 @@ function riskOwed(ctx, id) {
 }
 
 // Every line of `owed` as the body carries it, the heading of the open findings included.
-const owedLines = ({ open = [], lines = [] }) => [...(open.length > 0 ? [STILL_OPEN, ...open] : []), ...lines];
+const owedLines = ({ open, lines }) =>[...(open.length > 0 ? [STILL_OPEN, ...open] : []), ...lines];
 
 // One line for each command the current candidate's gate found failing on the
 // base too, and one for each failing check that failed at the same step there,
