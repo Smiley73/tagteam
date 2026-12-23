@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isPullRequestFinding } from "../collect-findings.mjs";
+import { withoutLineId } from "../specs.mjs";
 
 const ledgerPath = (shipDir) => path.join(shipDir, "ledger.json");
 
@@ -126,7 +127,7 @@ const SEVERITY = { blocking: "Blocking", major: "Major", minor: "Minor", nit: "N
 // titled with the requirement itself, so it says it is not done, or it would read
 // as met. The line is the same however the spec stands.
 export function pendingLine(entry) {
-  const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/^line:[\w-]+\.\d+:\s*/, "").replace(/\.$/, "");
+  const title = withoutLineId(String(entry.title).replace(/\s+/g, " ").trim()).replace(/\.$/, "");
   const unmet = /^\d+\.item:/.test(entry.finding) ? "Not done: " : "";
   return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${unmet}${title}`;
 }
