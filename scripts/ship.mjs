@@ -6518,6 +6518,10 @@ async function sendWholePlanReviewer(ctx, record, { resend = false } = {}) {
   const job = resolveJobs(ctx).jobs["review-lens"];
   const dispatch = reviewerDispatch(ctx, wholePlanTarget(ctx, record), record.tip, WHOLE_PLAN_LENS,
     path.join(PLUGIN, "prompts", WHOLE_PLAN_BRIEF), job, [...unreviewedLines(ctx), ...ledgerLines(ctx, record)]);
+  // The commits merged by hand that this check's reviewer was told to read,
+  // saved with the record by whoever sent it: what lets the plan's pull request
+  // say a clean check covered them.
+  record.unreviewedRead = readLedger(ctx.shipDir).unreviewed.flatMap((item) => item.commits.map((commit) => commit.oid));
   const sent = await sendSet(ctx, null, {
     kind: resend ? "whole-plan-resend" : "whole-plan", agents: [{ dispatch, job, name: "the whole-plan reviewer" }],
     step: "plan-collect", home: checkHome(ctx, record.n)
@@ -7003,6 +7007,7 @@ async function planCheck(options) {
       carried: { check: record.carry.check, tip: record.carry.from }
     };
     if (clean?.ledger) record.ledger = { ...clean.ledger, carried: clean.n };
+    if (clean?.unreviewedRead) record.unreviewedRead = clean.unreviewedRead;
     say.push(`${short(tip)} is the ship's version commit and nothing else, over ${short(record.carry.from)}, whose whole-plan check `
       + `${record.carry.check} is clean: that review is carried to this tip and no reviewer is sent, since a version line is the ship's `
       + "and has one right answer. Every verify command ran on this tip, and the landing check runs on it too.");
@@ -7252,12 +7257,13 @@ function defaultTitle(ctx) {
 
 // Every ledger entry as the plan's body discloses it: what it is, the latest
 // verdict any check gave it with that verdict's evidence, and where it ended up
-// at the latest check.
+// at the latest check, with that check's one sentence on what is still wrong.
 function ledgerFacts(entries, records) {
   const latest = records.at(-1) ?? null;
   return entries.map((entry) => {
     const judged = records.map((record) => record.ledger?.entries.find((item) => item.id === entry.id)).filter((item) => item?.verdict).at(-1);
-    const outcome = latest?.ledger?.entries.find((item) => item.id === entry.id)?.outcome ?? "not-re-judged";
+    const now = latest?.ledger?.entries.find((item) => item.id === entry.id) ?? null;
+    const outcome = now?.outcome ?? "not-re-judged";
     const unit = records.flatMap((record) => record.followUps ?? []).filter((item) => item.entries.includes(entry.id)).at(-1)?.id ?? null;
     const endedUp = {
       resolved: `resolved at ${short(latest?.tip)}${unit ? `, after the follow-up ${unit}` : ""}`,
@@ -7271,42 +7277,73 @@ function ledgerFacts(entries, records) {
     }[outcome];
     return {
       id: entry.id, spec: entry.spec, severity: entry.severity, scope: entry.scope, files: entry.files, title: entry.title,
-      verdict: judged?.verdict ?? null, evidence: judged?.evidence ?? null, outcome, endedUp
+      verdict: judged?.verdict ?? null, evidence: judged?.evidence ?? null, summary: now?.summary ?? null, outcome, endedUp
     };
   });
 }
 
+// The plan's ledger as its pull request lists it at `tip`, which is what is
+// still open there. The ledger on disk stays the full record. An entry is left
+// out only when the latest whole-plan check is of this very tip and judged it
+// resolved; with any other outcome, no usable verdict or a check of another tip
+// it stays, so that nothing goes unsaid for want of a verdict. What stays is
+// said in that check's own sentence when it gave one. Commits merged by hand are
+// marked `covered` when that check was told to read them and is clean.
+function ledgerAt(ctx, tip, ledger = readLedger(ctx.shipDir), records = wholePlanChecks(ctx)) {
+  const latest = records.at(-1) ?? null;
+  const covers = latest?.tip === tip;
+  const facts = new Map(ledgerFacts(ledger.entries, records).map((entry) => [entry.id, entry]));
+  const read = new Set(isCleanFor(latest, tip) ? latest.unreviewedRead ?? [] : []);
+  return {
+    ...ledger,
+    entries: ledger.entries.filter((entry) => !(covers && facts.get(entry.id).outcome === "resolved"))
+      .map((entry) => ({ ...entry, summary: covers ? facts.get(entry.id).summary : null })),
+    unreviewed: ledger.unreviewed.map((item) => ({ ...item, covered: item.commits.every((commit) => read.has(commit.oid)) }))
+  };
+}
+
 // What the plan's body writer writes the plan's pull request body from: the shape,
 // what lands, and where each spec's own body is, whose `## Risk` is what carries
-// over — one disclosed when a fix budget ran out. What the ledger holds the ship
-// says itself, and `ledger.entries` says where each entry ended up. The budgets
-// spent at plan level are said here, since no spec's body has them.
-function bodyFacts(ctx, file) {
+// over — one disclosed when a fix budget ran out. What the ledger holds open at
+// `tip` the ship says itself, and `ledger.entries` says where every entry ended
+// up, the resolved ones too. The budgets spent at plan level are said here, since
+// no spec's body has them. A budget that left findings open is named only while
+// one of them still is: once a later check resolved them all, it says nothing a
+// reader of the pull request can act on.
+function bodyFacts(ctx, file, tip) {
   const limits = ctx.config.limits;
   const fixes = fixUnitIds(ctx.shipDir);
+  const ledger = readLedger(ctx.shipDir);
+  const records = wholePlanChecks(ctx);
+  const entries = ledgerFacts(ledger.entries, records);
+  const open = ledgerAt(ctx, tip, ledger, records).entries;
   const spent = [];
   for (const unit of unitsInOrder(ctx)) {
     if (!exists(statePath(ctx, unit.id))) continue;
     const state = readState(ctx, unit.id);
-    if ((state.fixRoundsUsed ?? 0) >= limits.fixRounds) spent.push(`${unit.id} used every fix round limits.fixRounds allows`);
+    // What a unit's budget left open: the findings it merged with, and for a
+    // follow-up the ledger entries it was made to fix.
+    const handed = records.flatMap((record) => record.followUps ?? []).filter((made) => made.id === unit.id).flatMap((made) => made.entries);
+    if ((state.fixRoundsUsed ?? 0) >= limits.fixRounds && open.some((entry) => entry.spec === unit.id || handed.includes(entry.id))) {
+      spent.push(`${unit.id} used every fix round limits.fixRounds allows`);
+    }
   }
   if (fixes.length >= limits.ciRepairs) spent.push(`the plan made every whole-plan fix limits.ciRepairs allows (${fixes.join(", ")})`);
-  const ledger = readLedger(ctx.shipDir);
-  const entries = ledgerFacts(ledger.entries, wholePlanChecks(ctx));
   const followUps = followUpIds(ctx.shipDir);
-  const leftOver = entries.some((entry) => entry.outcome === "spent");
-  if (followUps.length >= limits.followUps && (followUps.length > 0 || leftOver)) {
+  if (followUps.length >= limits.followUps && entries.some((entry) => entry.outcome === "spent")) {
     spent.push(`the plan made every follow-up limits.followUps allows (${followUps.join(", ") || "none"})`
-      + `${leftOver ? ", and the ledger entries still real past it go unfixed into this pull request" : ""}`);
+      + ", and the ledger entries still real past it go unfixed into this pull request");
   }
   // What the plan lands as is said in the body by the ship itself, under the
   // Summary heading, as the increase stands when the body is sent: a body
   // written before the base moved and the increase was made again would
   // otherwise name a number the plan no longer lands as.
   const landsAs = landsAsOf(ctx, routeOf(ctx).tipOid);
+  // The whole ledger, not what is open at the tip: the writer is told where
+  // every entry ended up even when the ship has no line left to add.
   const carried = planLines(ledger).length > 0;
   const accepted = acceptedRecords(ctx);
-  const reruns = passedReruns(wholePlanChecks(ctx));
+  const reruns = passedReruns(records);
   return {
     path: file, shape: ["## Summary", "## What you can now do", "## Risk"],
     goal: path.join(ctx.plan, "goal.md"), plan: path.join(ctx.plan, "plan.md"),
@@ -7324,7 +7361,7 @@ function bodyFacts(ctx, file) {
     ...(landsAs ? { version: landsAs, versionLine: `the ship adds "${landsAsLine(landsAs)}" under ## Summary itself` } : {}),
     ...(carried ? {
       ledger: {
-        riskLines: "the ship adds under ## Risk itself every finding a spec carried into the plan branch open, every commit merged by hand that no review read, every failure that passed when run again, and every verify command that fails with and without a change",
+        riskLines: "the ship adds under ## Risk itself every finding a spec carried into the plan branch that is still open, once and in plain words, every commit merged by hand that no review read, every failure that passed when run again, and every verify command that fails with and without a change: never write any of them yourself, and never write of an entry whose outcome is resolved as something still wrong",
         entries
       }
     } : {})
@@ -7361,10 +7398,11 @@ function disclosureChanges(before, now) {
 // The line the plan pull request's body carries about the version it lands as.
 const landsAsLine = (landsAs) => `This plan lands as version ${landsAs}.`;
 
-// The body as it is sent: the orchestrator's, with the plan's ledger under its
-// Risk heading, and the version line under its Summary heading — or above
-// everything, when it has none — while the plan carries an increase. Written
-// beside the orchestrator's file, which is left as it was written.
+// The body as it is sent: the orchestrator's, with what the plan's ledger still
+// holds open at `tip` under its Risk heading, and the version line under its
+// Summary heading — or above everything, when it has none — while the plan
+// carries an increase. Written beside the orchestrator's file, which is left as
+// it was written.
 function sentBody(ctx, text, tip) {
   const landsAs = landsAsOf(ctx, tip);
   // The ledger's groups come last: a line after them would read as one more
@@ -7372,7 +7410,7 @@ function sentBody(ctx, text, tip) {
   let composed = composeBody(text, { lines: [
     ...acceptedRecords(ctx).map(acceptedLine),
     ...passedReruns(wholePlanChecks(ctx)).map((entry) => `- The verify command ${rerunPassedLine(entry)}`),
-    ...planLines(readLedger(ctx.shipDir))
+    ...planLines(ledgerAt(ctx, tip))
   ] });
   if (landsAs) {
     const line = landsAsLine(landsAs);
@@ -7461,7 +7499,7 @@ async function openPlanPullRequest(ctx, record, tip, options, say) {
     throw new Stop("the title must be at most 70 characters of letters, digits, spaces and . _ : -", 2);
   }
   const file = planBodyPath(ctx.shipDir);
-  const facts = bodyFacts(ctx, file);
+  const facts = bodyFacts(ctx, file, tip);
   const waiting = await judgePlanBodyWriter(ctx, facts, options, say);
   if (waiting) return waiting;
   if (!exists(file) || fs.readFileSync(file, "utf8").trim() === "") {

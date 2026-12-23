@@ -277,7 +277,8 @@ pushing commits of your own on top of the reviewed commit, for instance to fix
 what stopped it. The next run records the spec as merged, keeps the reviewed
 commit as the one that was reviewed, and lists your commits, with the files each
 changed, as unreviewed: the whole-plan check is told to review them, and the
-plan's pull request lists them under Risk. A merge of the plan branch into the
+plan's pull request lists them under Risk, saying so once that check has
+covered them and is clean. A merge of the plan branch into the
 spec's branch, such as GitHub's "Update branch", is listed with only what the
 merge changed itself. A pull request merged at a head that
 does not build on the reviewed commit, because the branch was rewritten or
@@ -384,8 +385,9 @@ the wait for your approval moves to the plan's own pull request:
   with still open, and says of each whether it is fixed, still wrong in the
   code, or needs you. When the check is otherwise clean, findings still wrong
   in the code become follow-up pull requests into the plan's branch, findings
-  that touch the same files sharing one, up to `limits.followUps`. Everything
-  else is listed in the plan's own pull request with where it ended up. None of
+  that touch the same files sharing one, up to `limits.followUps`. A finding
+  it says is fixed drops out of the plan's own pull request. Whatever is still
+  open is listed there once, in a plain sentence of the reviewer's. None of
   this changes whether the check is clean or whether Merge is offered.
 - Then the plan reaches the base through one final pull request, merged with a
   merge commit at exactly the commit that was checked, so each spec keeps its own

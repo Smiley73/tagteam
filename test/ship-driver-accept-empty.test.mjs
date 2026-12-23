@@ -407,7 +407,7 @@ function judgeStillReal(staged, check, list = []) {
   const [reviewer] = check.json.dispatch;
   const tip = /^Candidate commit \(set candidate to exactly this\): (.*)$/m.exec(reviewer.prompt)[1];
   const snapshot = /^Ledger to re-judge [^:]*: (.*)$/m.exec(reviewer.prompt)[1];
-  const verdicts = JSON.parse(fs.readFileSync(snapshot, "utf8")).entries.map((entry) => ({ id: entry.id, verdict: "still-real", evidence: "still real at the tip" }));
+  const verdicts = JSON.parse(fs.readFileSync(snapshot, "utf8")).entries.map((entry) => ({ id: entry.id, verdict: "still-real", evidence: "still real at the tip", summary: "It is still wrong for whoever uses it." }));
   write(/^Write your ledger verdicts to: (.*)$/m.exec(reviewer.prompt)[1], { candidate: tip, verdicts });
   return reviewWholePlan(staged, check, list);
 }

@@ -14,26 +14,56 @@
       "type": "array",
       "description": "Exactly one entry per ledger entry handed over. An entry with no verdict, or with more than one, is not re-judged.",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "verdict", "evidence"],
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The ledger entry's id, copied unchanged from the ledger."
-          },
-          "verdict": {
-            "type": "string",
-            "enum": ["resolved", "still-real", "needs-person"],
-            "description": "resolved: the tip no longer has the problem. still-real: the problem is present, and a change in this plan's code can fix it. needs-person: the problem is present, but only a person or a re-plan settles it."
-          },
-          "evidence": {
-            "type": "string",
-            "minLength": 1,
-            "description": "What in the tip settles it: the file and what it now does, or what is still wrong and why no code change answers it."
-          }
+        "anyOf": [
+          { "$ref": "#/$defs/stillOpen" },
+          { "$ref": "#/$defs/resolved" }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The ledger entry's id, copied unchanged from the ledger."
+    },
+    "evidence": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What in the tip settles it: the file and what it now does, or what is still wrong and why no code change answers it."
+    },
+    "stillOpen": {
+      "type": "object",
+      "description": "An entry whose problem the tip still has. It needs a summary: the plan's pull request lists the entry in those words.",
+      "additionalProperties": false,
+      "required": ["id", "verdict", "evidence", "summary"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "verdict": {
+          "type": "string",
+          "enum": ["still-real", "needs-person"],
+          "description": "still-real: the problem is present, and a change in this plan's code can fix it. needs-person: the problem is present, but only a person or a re-plan settles it."
+        },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One sentence in plain words, for a reader of the plan's pull request who has never opened this codebase: what is still wrong, and for whom. No finding or entry ids, no spec section names, no file paths or line numbers."
         }
+      }
+    },
+    "resolved": {
+      "type": "object",
+      "description": "An entry whose problem the tip no longer has. It needs no summary, since the plan's pull request stops listing it; one written anyway is ignored, which is why this shape does not refuse other fields.",
+      "required": ["id", "verdict", "evidence"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "verdict": {
+          "type": "string",
+          "enum": ["resolved"],
+          "description": "resolved: the tip no longer has the problem."
+        },
+        "evidence": { "$ref": "#/$defs/evidence" }
       }
     }
   }

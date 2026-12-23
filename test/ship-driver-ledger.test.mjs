@@ -10,7 +10,7 @@ import path from "node:path";
 import { git, ship, write, outputOf, arriveAll, findings, stagePlan, pullsOf, factsFileOf, ghMergeByHand, driveToPublishable, callKinds, A_CHANGE } from "./ship-stage.mjs";
 import { driveToRecurrence } from "./ship-driver-shared.mjs";
 import { PLAN_BODY, landingRecordOf, planPullOf, stageClean, toDialog } from "./ship-plan-landing-shared.mjs";
-import { STILL_OPEN, enterMerge, entriesOf, failingInPlan, pendingLine, readLedger } from "../scripts/lib/ledger.mjs";
+import { STILL_OPEN, enterMerge, entriesOf, failingInPlan, pendingLine, planLines, readLedger, unreviewedLine } from "../scripts/lib/ledger.mjs";
 
 // The Recurring question at collect, answered accept, and the re-check that
 // follows: the adversary finds nothing new and the carried finding stays open.
@@ -296,12 +296,16 @@ test("a spec's own Risk line says the finding alone, the same however the spec s
   assert.equal(pendingLine(item), "- **Minor:** Not done: The teardown guide names both guards");
 });
 
-test("the plan's pull request lists every ledger entry and every retry disclosure under Risk, and retries are never entries", () => {
+test("the plan's pull request lists every ledger entry no check has judged and every retry disclosure under Risk, and retries are never entries", () => {
   const staged = stageClean();
   const { shipDir, env } = staged;
   const finding = { id: "2.adversary.1", severity: "major", scope: "code", file: "app.js", title: "sub loses the sign", detail: "-1 - 1 gives 2" };
   const retry = "- The verify command `npm test` failed, then passed when run again on the same commit (abcdef123456).";
-  enterMerge(shipDir, "01-a", { entries: entriesOf("01-a", "a".repeat(40), [finding], new Set([finding.id])), retries: [] });
+  // The tip's clean check ran before any of this was entered: it judged no
+  // entry and was told of no commit merged by hand, so everything is listed, and
+  // the commit is not said to be covered by a check that never heard of it.
+  const byHand = { pr: 1, reviewedOid: "a".repeat(40), headOid: "c".repeat(40), commits: [{ oid: "c".repeat(40), files: ["hand.txt"] }] };
+  enterMerge(shipDir, "01-a", { entries: entriesOf("01-a", "a".repeat(40), [finding], new Set([finding.id])), retries: [], unreviewed: byHand });
   enterMerge(shipDir, "02-b", { entries: entriesOf("02-b", "b".repeat(40), [{ ...finding, id: "1.correctness.1", title: "twice of a string" }], new Set()), retries: [retry] });
   assert.deepEqual(readLedger(shipDir).entries.map((entry) => entry.id), ["01-a:2.adversary.1", "02-b:1.correctness.1"]);
   // A run that died after the merge writes the same merge again on adoption:
@@ -316,12 +320,49 @@ test("the plan's pull request lists every ledger entry and every retry disclosur
   assert.equal(body.slice(body.indexOf("## Risk")), [
     "## Risk", "",
     "**From 01-a:**", "",
+    "- Pull request #1 was merged by hand at cccccccccccc, 1 commit(s) on top of the reviewed commit aaaaaaaaaaaa; no review of the spec read it: cccccccccccc (`hand.txt`).",
     "- **Major:** sub loses the sign. A person accepted it open.", "",
     "**From 02-b:**", "",
     "- **Major:** twice of a string. It was open when the pull request was merged by hand.",
     retry, ""
   ].join("\n"));
   fs.rmSync(staged.dir, { recursive: true, force: true });
+});
+
+test("a spec's group says each line once, a spec with nothing to say has no group, and an entry with a summary is said in it", () => {
+  const finding = (id, title) => ({ id, severity: "major", scope: "code", file: "app.js", title, detail: title });
+  const [first, again, other] = entriesOf("01-a", "a".repeat(40), [finding("1.correctness.1", "sub loses the sign"), finding("2.adversary.1", "sub loses the sign."), finding("1.codex.1", "sub is slow")], new Set(), new Set());
+  const reason = "It was open when the pull request was merged by hand.";
+  const retry = { spec: "02-b", line: "- The verify command `npm test` failed, then passed when run again on the same commit (abcdef123456)." };
+  // Two readers raised the same thing under two ids: one line. The retry is said twice only if it was entered twice.
+  assert.deepEqual(planLines({ entries: [first, again, other], retries: [retry, retry] }), [
+    "**From 01-a:**", `- **Major:** sub loses the sign. ${reason}`, `- **Major:** sub is slow. ${reason}`,
+    "**From 02-b:**", retry.line
+  ]);
+  // The same sentence from the check for two entries is one line too, whatever their titles were, and stands in for both.
+  const said = (entry, summary) => ({ ...entry, summary });
+  assert.deepEqual(planLines({ entries: [said(first, "Subtracting gives the wrong sign.  "), said(other, "Subtracting gives\nthe wrong sign")], retries: [] }),
+    ["**From 01-a:**", `- **Major:** Subtracting gives the wrong sign. ${reason}`]);
+  // With every entry of a spec gone, nothing is left of its group.
+  assert.deepEqual(planLines({ entries: [], retries: [retry] }), ["**From 02-b:**", retry.line]);
+  assert.deepEqual(planLines({ entries: [], retries: [] }), []);
+  // A summary stands in for the title and for "Not done", which it has to say itself.
+  const [item] = entriesOf("01-a", "a".repeat(40), [{ ...finding("1.item:1.4", "line:done.6: The teardown guide names both guards.") }], new Set(), new Set());
+  assert.deepEqual(planLines({ entries: [item], retries: [] })[1], `- **Major:** Not done: The teardown guide names both guards. ${reason}`);
+  assert.deepEqual(planLines({ entries: [said(item, "The teardown guide still leaves out one of the two guards.")], retries: [] })[1],
+    `- **Major:** The teardown guide still leaves out one of the two guards. ${reason}`);
+});
+
+test("commits merged by hand are said to be covered only when a clean whole-plan check was told to read them", () => {
+  const commits = [{ oid: "c".repeat(40), files: ["a.js"] }, { oid: "d".repeat(40), files: [], merges: "e".repeat(40) }];
+  const item = { spec: "01-a", pr: 7, reviewedOid: "a".repeat(40), headOid: "d".repeat(40), commits };
+  const plain = "- Pull request #7 was merged by hand at dddddddddddd, 2 commit(s) on top of the reviewed commit aaaaaaaaaaaa; no review of the spec read them: "
+    + "cccccccccccc (`a.js`); dddddddddddd (a merge of eeeeeeeeeeee, no files of its own).";
+  assert.equal(unreviewedLine(item), plain);
+  assert.equal(unreviewedLine({ ...item, covered: false }), plain);
+  assert.equal(unreviewedLine({ ...item, covered: true }), `${plain} The whole-plan check of the plan's tip covered them, and is clean.`);
+  assert.deepEqual(planLines({ entries: [], retries: [], unreviewed: [{ ...item, covered: true }] }),
+    ["**From 01-a:**", `${plain} The whole-plan check of the plan's tip covered them, and is clean.`]);
 });
 
 test("the commands a merge says fail without the change are in the ledger once, and a ledger that never held any holds none", () => {

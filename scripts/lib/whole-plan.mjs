@@ -177,7 +177,9 @@ export function ledgerOutcomes({ entries, verdicts, status, made, limit }) {
   };
   return {
     entries: entries.map((entry) => ({
-      id: entry.id, verdict: judged(entry)?.verdict ?? null, evidence: judged(entry)?.evidence ?? null, outcome: outcome(entry)
+      id: entry.id, verdict: judged(entry)?.verdict ?? null, evidence: judged(entry)?.evidence ?? null,
+      // What is still wrong, in the reviewer's one sentence: what the plan's pull request says in place of the title.
+      summary: judged(entry)?.summary ?? null, outcome: outcome(entry)
     })),
     units
   };

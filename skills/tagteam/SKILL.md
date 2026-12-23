@@ -70,8 +70,10 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                    was taken against, why it ran, verify bound to the tip, the
                    review and the tip it read, the fix units it made, and one
                    status: clean, open, failed or incomplete — and, when the
-                   plan's ledger had entries, each one's verdict and where it
-                   went, and the follow-ups it made), sets/, and rounds/1/
+                   plan's ledger had entries, each one's verdict, the
+                   reviewer's sentence on what is still wrong and where it
+                   went, and the follow-ups it made; and the commits merged by
+                   hand its reviewer was told to read), sets/, and rounds/1/
                    laid out as a round — its review diff is the plan's combined
                    change; ledger.json there is the ledger as that check's
                    reviewer was handed it, written once, and
@@ -94,7 +96,7 @@ Throughout: `$P` is `${CLAUDE_PLUGIN_ROOT}` and `$R` is the repository root.
                    title, the facts it writes from, and the set that is
                    waiting on it), pr-body.sent.md (that body with the line saying
                    what the plan lands as, which the ship adds under
-                   ## Summary, and the ledger under ## Risk), ci-<tip>.json, checks/<tip>/ (the landing check's
+                   ## Summary, and what the ledger still holds open under ## Risk), ci-<tip>.json, checks/<tip>/ (the landing check's
                    evidence, one directory per base) and snapshots/. Never a
                    state.json: it is not a spec                              ignored
   ledger.json      on a plan branch, the plan's ledger: entries, one per finding

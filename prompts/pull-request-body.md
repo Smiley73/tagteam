@@ -80,17 +80,25 @@ facts file gives each part:
 `## Risk` says "nothing known" when there is nothing, rather than being dropped.
 
 For the plan, under `## Risk` carry over what each spec's own body disclosed —
-`lands` names each one's `pr-body.md` — above all one disclosed when a fix budget
-ran out; and say each budget in `spent` that ran out, with the setting a person
-would raise. The plan's ledger — every finding a spec carried into the plan
-branch open, grouped by spec with why it was left open, and every failure that
-passed when it was run again — the ship adds under `## Risk` itself, as
-`ledger.riskLines` says when there is any: do not write those lines a second
-time. `ledger.entries` says where each entry ended up: for every one whose
-`endedUp` says it is still unresolved, add under `## Risk` what it means for the
-person using the software — what still goes wrong, and when — and why it was not
-fixed. The ship adds the version the plan lands as under `## Summary` itself, as
-`versionLine` says when there is one.
+`lands` names each one's `pr-body.md` — above all one disclosed when a fix
+budget ran out; and say each budget in `spent` that ran out, with the setting a
+person would raise. `spent` names a spec's fix rounds, or the plan's follow-ups,
+only while a finding that budget left open is still open: a budget a spec's body
+mentions that `spent` does not name is left out. The plan's ledger — every
+finding a spec carried into the plan branch that is still open, grouped by spec,
+in plain words and with why it was left open, and every failure that passed when
+it was run again — the ship adds under `## Risk` itself, as `ledger.riskLines`
+says when there is any. That list is the one place a ledger finding is said:
+never write one yourself, in the ship's words or your own, and never explain one
+a second time. `ledger.entries` is there so you know where each entry ended up,
+not so you repeat it. An entry whose `outcome` is `resolved` is no longer wrong:
+leave it out of `## Risk`, including when a spec's own body still discloses it
+or names the budget that left it open. An entry with any other outcome is still
+open, and the ship's list says it: when a spec's own body discloses the same
+finding, do not carry that over either. Carry over from a spec's body only what
+the ledger does not hold. When every entry is resolved and nothing else is left
+to say, `## Risk` says "nothing known". The ship adds the version the plan lands
+as under `## Summary` itself, as `versionLine` says when there is one.
 
 When `accepted` is there, a person accepted each spec or whole-plan fix it names
 with nothing merged: none of it is in the plan, so never describe it under

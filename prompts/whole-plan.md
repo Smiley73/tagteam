@@ -104,6 +104,18 @@ ledger, with `evidence` saying what in the tip settles it. Write them to the
 path you were given, matching `schemas/ledger-verdicts.schema.json`, with
 `candidate` set to the same commit as your findings.
 
+Every entry you judge `still-real` or `needs-person` also needs a `summary`:
+one sentence saying what is still wrong and for whom. The plan's pull request
+prints it in place of the entry's title, as the one place that finding is
+said, so write it for a reader who has never opened this codebase and say the
+problem as it stands at the commit you were given, not as the entry's title
+put it. Leave out finding and entry ids, spec section names, file paths and
+line numbers: `evidence` is where those go. *"Subtracting a larger number from
+a smaller one gives a positive result."* is one; *"01-a:2.adversary.1: sub in
+app.js:3 still drops the sign"* is not. A `resolved` entry needs none: it is
+left out of the pull request. One entry without the summary it needs voids the
+whole document, and then no entry counts as re-judged.
+
 The verdicts are the only place a ledger entry is judged. Never file one as a
 finding, whatever you decide about it: a defect inside one spec is still not
 yours, as above. When you are given no ledger, write no verdicts.
