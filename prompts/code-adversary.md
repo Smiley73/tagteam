@@ -77,9 +77,9 @@ says instead that a pull request exists but its description could not be read,
 leave the item unruled: what the description says is not known.
 
 An item you rule `spec-requirement-missing` or `description-missing` becomes a
-finding of its own, so do not also file one for it. An item you leave unruled keeps the spec waiting for
-a person. Given no items file, or one whose list is empty, write `rulings` as
-`[]` — never omit it.
+finding of its own, so do not also file one for it. An item you leave unruled
+keeps the spec waiting for a person. Given no items file, or one whose list is
+empty, write `rulings` as `[]` — never omit it.
 
 ## The implementer's account
 

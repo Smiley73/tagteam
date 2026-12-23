@@ -76,9 +76,9 @@ yet, with that as the evidence. It stands where a description is there and
 leaves the text out, and where one exists that could not be read.
 
 An item you rule `spec-requirement-missing` or `description-missing` becomes a
-finding of its own, so do not also raise it anywhere else. An item you leave unruled keeps the spec
-waiting for a person. When the list is empty, write `rulings` as `[]` — never
-omit it.
+finding of its own, so do not also raise it anywhere else. An item you leave
+unruled keeps the spec waiting for a person. When the list is empty, write
+`rulings` as `[]` — never omit it.
 
 Read the current code in the repository for each finding. You are not given the
 fixer's account of what it did, beyond the items above, and you should not ask

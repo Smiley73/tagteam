@@ -510,12 +510,13 @@ export function settle({
   // A ruling of an item does two separate things, and they are answered by two
   // separate records.
   //
-  // A `spec-requirement-missing` or a `description-missing` becomes a finding, once, in the pass that read
-  // it — the collection's in `collect`, this settlement's below — and from then
-  // on that finding's verdicts decide whether the item is still owed, exactly as
-  // for any other finding. So only this settlement's own readers raise one here.
-  // Counting the collection's again would reopen, on every round, a finding its
-  // owner has withdrawn after a decline, whatever every reader says now.
+  // A `spec-requirement-missing` or a `description-missing` becomes a finding,
+  // once, in the pass that read it — the collection's in `collect`, this
+  // settlement's below — and from then on that finding's verdicts decide whether
+  // the item is still owed, exactly as for any other finding. So only this
+  // settlement's own readers raise one here. Counting the collection's again
+  // would reopen, on every round, a finding its owner has withdrawn after a
+  // decline, whatever every reader says now.
   const own = lenses.map((lens) => ({ reader: lens, bound: ruled.get(lens) ?? new Map() }));
   if (adversary !== null) own.push({ reader: "adversary", bound: freshRulings ?? new Map() });
   for (const item of combineRulings(given, own)) {

@@ -135,6 +135,6 @@ that as the evidence. It stands where a description is there and leaves the text
 out, and where one exists that could not be read.
 
 An item you rule `spec-requirement-missing` or `description-missing` becomes a
-finding of its own, so do not also raise it anywhere else. An item you leave unruled keeps the spec
-waiting for a person. Given no items file, or one whose list is empty, write
-`rulings` as `[]` — never omit it.
+finding of its own, so do not also raise it anywhere else. An item you leave
+unruled keeps the spec waiting for a person. Given no items file, or one whose
+list is empty, write `rulings` as `[]` — never omit it.

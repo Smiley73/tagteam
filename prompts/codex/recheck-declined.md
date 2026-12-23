@@ -77,9 +77,9 @@ yet, with that as the evidence. It stands where a description is there and
 leaves the text out, and where one exists that could not be read.
 
 An item you rule `spec-requirement-missing` or `description-missing` becomes a
-finding of its own, so do not also raise it anywhere else. An item you leave unruled keeps the spec
-waiting for a person. When the list is empty, write `rulings` as `[]` — never
-omit it.
+finding of its own, so do not also raise it anywhere else. An item you leave
+unruled keeps the spec waiting for a person. When the list is empty, write
+`rulings` as `[]` — never omit it.
 
 The fixer's report — its reason, per finding, for declining. It is an argument
 to weigh, written by a model, not a fact to accept:
