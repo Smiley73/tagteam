@@ -123,7 +123,7 @@ const SEVERITY = { blocking: "Blocking", major: "Major", minor: "Minor", nit: "N
 // stays in the ship's records and in what the ship prints, and so does the
 // `line:done.3:` an unfinished line of the spec is named by there: neither tells
 // a reader of the pull request anything.
-function describe(entry) {
+export function pendingLine(entry) {
   const title = String(entry.title).replace(/\s+/g, " ").trim().replace(/^line:[\w-]+\.\d+:\s*/, "").replace(/\.$/, "");
   return `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${title}`;
 }
@@ -133,7 +133,7 @@ function describe(entry) {
  * and why it was left open.
  */
 export function entryLine(entry) {
-  return `${describe(entry)}. ${REASONS[entry.reason]}`;
+  return `${pendingLine(entry)}. ${REASONS[entry.reason]}`;
 }
 
 // The block a spec's own body lists its open findings in: `openBlock` writes it
@@ -151,16 +151,6 @@ export const STILL_OPEN = `${OPEN_HEADING}.** If this merges, these are also lis
 
 /** Whether `line` is one `pendingLine` wrote. */
 const isPendingLine = (line) => /^- \*\*(?:Blocking|Major|Minor|Nit):\*\* /.test(line);
-
-/**
- * The line in a spec's own body, under `STILL_OPEN`, for an entry it would make
- * if it merged now. It says the finding and nothing about how the spec stands —
- * whether a person accepted it, whether the ship carries it — so the line is the
- * same before and after `finish` records a carry, and is never said twice.
- */
-export function pendingLine(entry) {
-  return describe(entry);
-}
 
 // An empty comment is what ends a list in Markdown: without it the section's
 // own first list would read as more findings still open.
