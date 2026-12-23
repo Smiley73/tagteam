@@ -79,6 +79,8 @@ test("an accepted spec ends finished with nothing merged: the train goes on to t
   assert.equal(second.finished.status, 0, second.finished.stderr);
   assert.match(second.finished.json.next, /plan-check --plan .* --why last-spec$/);
   assert.equal(reviewWholePlan(staged, ship("plan-check", plan, ["--why", "last-spec"], env)).json.wholePlan.status, "clean");
+  // A ledger entry beside the acceptance: its group goes under the lines that belong to no group.
+  enterMerge(shipDir, "02-b", { entries: entriesOf("02-b", "a".repeat(40), [STILL_OPEN], new Set()), retries: [] });
   const landing = ship("plan-land", plan, [], env);
   const writer = bodyWriterOf(landing);
   assert.ok(writer);
@@ -89,7 +91,7 @@ test("an accepted spec ends finished with nothing merged: the train goes on to t
   const dialog = ship("plan-land", plan, [], env);
   assert.equal(dialog.status, 0, dialog.stderr);
   const pull = pullsOf(env).find((entry) => entry.branch === "plan/demo");
-  assert.match(pull.body, /- 01-a was accepted with nothing merged: its implementer changed nothing twice, so none of it is in this plan\./);
+  assert.match(pull.body, /- 01-a was accepted with nothing merged: its implementer changed nothing twice, so none of it is in this plan\.[^]*\n\*\*From 02-b:\*\*/);
   assert.ok(pull.body.includes("the spec asks for nothing the code lacks"), pull.body);
   assert.ok(!pullsOf(env).some((entry) => entry.branch.endsWith("/01-a")), "the accepted spec has a pull request");
   fs.rmSync(dir, { recursive: true, force: true });
