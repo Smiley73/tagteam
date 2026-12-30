@@ -16,6 +16,7 @@ import { git, ship, write, outputOf, arriveAll, findings, resultOf, onOrigin, pu
   resolvedReport, reviewWholePlan, shipUnit, unitStateOf } from "./ship-stage.mjs";
 import { landingRecordOf, manifests, ENTRIES, linesAt, increasesOn, stageVersioned, walkToDialog,
   approve, sayOf } from "./ship-plan-version-shared.mjs";
+import { enterMerge, entriesOf } from "../scripts/lib/ledger.mjs";
 
 const checkRecordOf = (shipDir, n) => JSON.parse(fs.readFileSync(path.join(shipDir, "whole-plan", String(n), "record.json"), "utf8"));
 const checksOf = (shipDir) => fs.readdirSync(path.join(shipDir, "whole-plan")).filter((name) => /^\d+$/.test(name)).map(Number).sort((a, b) => a - b)
@@ -53,7 +54,21 @@ test("the increase is the ship's: one commit of the version lines, byte for byte
   });
   const { dir, plan, shipDir, origin, env } = staged;
   const before = onOrigin(origin, "plan/demo");
-  assert.equal(reviewWholePlan(staged, ship("plan-check", plan, [], env)).json.wholePlan.status, "clean");
+  // 01-a merged with two findings open, and by hand with a commit no review read.
+  const [reviewedOid, handOid] = ["a".repeat(40), "b".repeat(40)];
+  const carriedOpen = ["sub drops the sign", "sub is slow"].map((title, at) => ({ id: `1.correctness.${at + 1}`, severity: "major", scope: "code", file: "app.js", title, detail: title }));
+  enterMerge(shipDir, "01-a", {
+    entries: entriesOf("01-a", reviewedOid, carriedOpen, new Set(), new Set(carriedOpen.map((finding) => finding.id))), retries: [],
+    unreviewed: { pr: 1, reviewedOid, headOid: handOid, commits: [{ oid: handOid, files: ["hand.txt"] }] }
+  });
+  const first = ship("plan-check", plan, [], env);
+  const [reviewer] = first.json.dispatch;
+  assert.match(reviewer.prompt, new RegExp(`^- ${handOid}, from 01-a's pull request #1 `, "m"), "the reviewer was not told of the commit no review read");
+  write(/^Write your ledger verdicts to: (.*)$/m.exec(reviewer.prompt)[1], { candidate: before, verdicts: [
+    { id: "01-a:1.correctness.1", verdict: "resolved", evidence: "it keeps the sign now" },
+    { id: "01-a:1.correctness.2", verdict: "needs-person", evidence: "no change here makes it faster", summary: "Subtracting is slow on large numbers." }
+  ] });
+  assert.equal(reviewWholePlan(staged, first).json.wholePlan.status, "clean");
 
   // The tip's lines are the base's, so the increase goes on top.
   const bumped = ship("plan-land", plan, [], env);
@@ -82,6 +97,7 @@ test("the increase is the ship's: one commit of the version lines, byte for byte
   assert.deepEqual([check.tip, check.status, check.verify.tip, check.verify.status, check.review.tip, check.why],
     [tip, "clean", tip, "passed", before, "version"]);
   assert.match(carried.json.next, /plan-land --plan /);
+  assert.deepEqual([check.ledger.carried, check.unreviewedRead], [1, [handOid]], "the version tip's check does not carry what the clean check judged and was told to read");
 
   const { dialog, reviewers } = walkToDialog(staged);
   assert.equal(reviewers, 0);
@@ -93,6 +109,15 @@ test("the increase is the ship's: one commit of the version lines, byte for byte
   assert.deepEqual([record.landing.tip, record.landing.on, record.pr.head], [tip, "whole-plan", tip], "the landing check did not run on the version tip");
   const pull = pullsOf(env).find((entry) => entry.branch === "plan/demo");
   assert.match(pull.body, /^## Summary\n\nThis plan lands as version 0\.1\.0 → 0\.1\.1\.\n\nAdd and double\./);
+  // The verdicts were about the tip under the version commit, and still apply
+  // at the tip that lands: the resolved finding is gone, the open one is said
+  // in the check's sentence, and the hand-merged commit is said to be covered.
+  assert.equal(pull.body.slice(pull.body.indexOf("## Risk")), [
+    "## Risk", "", "**From 01-a:**", "",
+    "- Pull request #1 was merged by hand at bbbbbbbbbbbb, 1 commit(s) on top of the reviewed commit aaaaaaaaaaaa; no review of the spec read it: "
+      + "bbbbbbbbbbbb (`hand.txt`). The whole-plan check of the plan's tip covered it, and is clean.",
+    "- **Major:** Subtracting is slow on large numbers. The ship carried it open, as this repository's carrying setting allows.", ""
+  ].join("\n"));
 
   const merged = approve(staged);
   assert.equal(merged.status, 0, merged.stderr);

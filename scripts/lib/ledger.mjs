@@ -134,10 +134,14 @@ export function pendingLine(entry) {
 
 /**
  * One line under `## Risk` in the plan's pull request for an entry: the finding,
- * and why it was left open.
+ * and why it was left open. An entry that carries a `summary` — the whole-plan
+ * check's one sentence on what is still wrong — is said in those words; one
+ * without is said by its title, as its spec's own pull request says it.
  */
 export function entryLine(entry) {
-  return `${pendingLine(entry)}. ${REASONS[entry.reason]}`;
+  const summary = String(entry.summary ?? "").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
+  const finding = summary ? `- **${SEVERITY[entry.severity] ?? entry.severity}:** ${summary}` : pendingLine(entry);
+  return `${finding}. ${REASONS[entry.reason]}`;
 }
 
 // The block a spec's own body lists its open findings in: `openBlock` writes it
@@ -230,19 +234,25 @@ const short = (oid) => String(oid).slice(0, 12);
  * The line under `## Risk` for commits a person added on top of a spec's
  * reviewed commit before merging its pull request by hand: which pull request,
  * which commit was reviewed, and each commit no review read, with its files.
+ * `covered` is set when the whole-plan check that was told to read them is clean
+ * for the tip the plan lands at, and the line then says that too.
  */
-export function unreviewedLine({ pr, reviewedOid, headOid, commits }) {
+export function unreviewedLine({ pr, reviewedOid, headOid, commits, covered = false }) {
   const what = (commit) => (commit.merges ? `a merge of ${short(commit.merges)}, ` : "")
     + (commit.files.length > 0 ? commit.files.map((file) => `\`${file}\``).join(", ") : "no files of its own");
   const listed = commits.map((commit) => `${short(commit.oid)} (${what(commit)})`).join("; ");
+  const them = commits.length === 1 ? "it" : "them";
   return `- Pull request #${pr} was merged by hand at ${short(headOid)}, ${commits.length} commit(s) on top of the reviewed commit `
-    + `${short(reviewedOid)}; no review of the spec read ${commits.length === 1 ? "it" : "them"}: ${listed}.`;
+    + `${short(reviewedOid)}; no review of the spec read ${them}: ${listed}.`
+    + `${covered ? ` The whole-plan check of the plan's tip covered ${them}, and is clean.` : ""}`;
 }
 
 /**
  * The plan pull request's lines under `## Risk`: every entry, every retry
  * disclosure and every commit merged unreviewed, grouped by the spec they came
- * from, in the order specs merged. A group is a heading line and its list.
+ * from, in the order specs merged. A group is a heading line and its list, with
+ * a line said once however many entries come to it; a spec with nothing to say
+ * has no group.
  */
 export function planLines({ entries, retries, unreviewed = [] }) {
   // What a person accepted is said once, with the reasons, by the acceptance's own lines.
@@ -250,8 +260,10 @@ export function planLines({ entries, retries, unreviewed = [] }) {
   const specs = [...new Set([...entries, ...retries, ...unreviewed].map((item) => item.spec))];
   return specs.flatMap((spec) => [
     `**From ${spec}:**`,
-    ...unreviewed.filter((item) => item.spec === spec).map((item) => unreviewedLine(item)),
-    ...entries.filter((entry) => entry.spec === spec).map((entry) => entryLine(entry)),
-    ...retries.filter((retry) => retry.spec === spec).map((retry) => retry.line)
+    ...new Set([
+      ...unreviewed.filter((item) => item.spec === spec).map((item) => unreviewedLine(item)),
+      ...entries.filter((entry) => entry.spec === spec).map((entry) => entryLine(entry)),
+      ...retries.filter((retry) => retry.spec === spec).map((retry) => retry.line)
+    ])
   ]);
 }

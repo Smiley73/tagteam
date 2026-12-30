@@ -177,7 +177,9 @@ export function ledgerOutcomes({ entries, verdicts, status, made, limit }) {
   };
   return {
     entries: entries.map((entry) => ({
-      id: entry.id, verdict: judged(entry)?.verdict ?? null, evidence: judged(entry)?.evidence ?? null, outcome: outcome(entry)
+      id: entry.id, verdict: judged(entry)?.verdict ?? null, evidence: judged(entry)?.evidence ?? null,
+      // A resolved entry is said nowhere, so a sentence written for one is dropped.
+      summary: judged(entry)?.verdict === "resolved" ? null : judged(entry)?.summary ?? null, outcome: outcome(entry)
     })),
     units
   };
